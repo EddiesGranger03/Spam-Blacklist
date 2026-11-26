@@ -68,6 +68,7 @@
 <section class="card">
   <h2>{{if .Data.ID}}Sửa entry #{{.Data.ID}}{{else}}Thêm vào blacklist{{end}}</h2>
   {{with .Data.Error}}<div class="flash err">{{.}}</div>{{end}}
+  {{with .Data.Notice}}<div class="flash">{{.}}</div>{{end}}
   <form {{if .Data.ID}}hx-put="/admin/entries/{{.Data.ID}}"{{else}}hx-post="/admin/entries"{{end}}
         hx-target="#form-slot" class="grid">
     <label>Loại
@@ -89,7 +90,20 @@
     <label class="wide">Giá trị
       <input name="value" value="{{.Data.Value}}" required
              placeholder="0901 234 567  hoặc  evil.com  hoặc  evil.com/shop">
+      <span id="match-hint" class="muted small" aria-live="polite"></span>
     </label>
+    <details class="wide small muted">
+      <summary>Chọn cách khớp cho URL thế nào?</summary>
+      <ul>
+        <li><b>domain</b> (<code>luadao.com</code>): cả tên miền độc. Chặn mọi path, mọi query và mọi subdomain (<code>a.luadao.com</code>). Chỉ nhập host.</li>
+        <li><b>prefix</b> (<code>goodsite.com/uploads/evil</code>): domain sạch nhưng một thư mục/đường dẫn độc. Chặn path đó và mọi path con
+          (<code>/uploads/evil/a.exe</code>), không chặn <code>/uploads/evilx</code>, không chặn phần còn lại của domain. Không nhận query; tối đa 16 tầng path.</li>
+        <li><b>exact</b> (<code>goodsite.com/uploads/evil.exe</code>): đúng một URL. Không có query thì khớp path đó với mọi query
+          (<code>?download=1</code> vẫn bị chặn); có query thì chỉ khớp đúng bộ query đó (bỏ utm_*/fbclid..., không phân biệt thứ tự).</li>
+        <li>Mọi loại đều bỏ qua: http/https, <code>www.</code>, hoa/thường, port 80/443, <code>#fragment</code>, <code>//</code>, <code>/./</code>, <code>/../</code>, <code>%xx</code>.
+          Để "mặc định" với giá trị có path, hệ thống sẽ đề xuất prefix/exact để bạn xác nhận.</li>
+      </ul>
+    </details>
     <label>Status
       <select name="status">
         <option value="BLACKLIST" {{if ne .Data.Status "WHITELIST"}}selected{{end}}>BLACKLIST – chặn</option>

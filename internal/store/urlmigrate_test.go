@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,5 +302,50 @@ func TestURLPathMigrationV2Rules(t *testing.T) {
 				t.Errorf("entry %d phải chặn %q sau migration", id, u)
 			}
 		}
+	}
+}
+
+// v4 (gia cố path): dòng lưu trước đây với port có số 0 đầu ("evil.com:0443/x" — luật cũ giữ nguyên chuỗi port) phải
+// được chuyển về khóa chuẩn, nếu không nó ngừng khớp; entry quá sâu được giữ nguyên nhưng báo trong kết quả; mọi dòng
+// đã ở dạng chuẩn thì không bị động tới.
+func TestURLPathMigrationV4PortAndDepth(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	port := legacyEntry(t, s, normalize.MatchPrefix, "evil.com:0443/x", 90, nil)
+	custom := legacyEntry(t, s, normalize.MatchExact, "evil.com:08080/a", 80, nil)
+	deep := legacyEntry(t, s, normalize.MatchPrefix, "evil.com"+strings.Repeat("/d", normalize.MaxPathDepth+1), 70, nil)
+	clean := legacyEntry(t, s, normalize.MatchPrefix, "ok.com/x", 60, nil)
+
+	res, err := s.canonicalizeURLPaths(ctx, 100, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if res.Changed != 2 || res.Merged != 0 || res.TooDeep != 1 || len(res.TooDeepIDs) != 1 || res.TooDeepIDs[0] != deep.ID {
+		t.Fatalf("res = %+v, want changed=2 too_deep=1 (id %d)", res, deep.ID)
+	}
+
+	for v, id := range map[string]int64{"https://evil.com/x/y": port.ID, "https://evil.com:0443/x": port.ID,
+		"http://evil.com:8080/a": custom.ID, "ok.com/x/1": clean.ID} {
+		found := false
+
+		for _, e := range matchedBy(t, s, v) {
+			found = found || e.ID == id
+		}
+
+		if !found {
+			t.Errorf("sau migration entry %d phải khớp %q", id, v)
+		}
+	}
+
+	if e, err := s.GetEntry(ctx, clean.ID); err != nil || e.Value != "ok.com/x" {
+		t.Fatalf("dòng đã chuẩn không được đổi: %+v %v", e, err)
+	}
+
+	// Chạy lại: không còn gì để đổi (idempotent).
+	again, err := s.canonicalizeURLPaths(ctx, 100, 100)
+	if err != nil || again.Changed != 0 {
+		t.Fatalf("lần 2: %+v %v", again, err)
 	}
 }

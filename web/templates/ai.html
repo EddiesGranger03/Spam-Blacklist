@@ -1,0 +1,61 @@
+{{define "content"}}
+<h1>AI — kết quả service AI ghi vào blacklist</h1>
+
+<p class="muted">Service AI (key có quyền <code>ai_write</code>) ghi thẳng URL độc hại vào blacklist. <strong>Admin thắng AI</strong>:
+AI không bao giờ sửa entry do admin tạo/sửa, không lật entry WHITELIST, không thêm lại entry đã bị gỡ — những trường hợp đó chỉ hiện
+ở đây để admin quyết định. Mỗi thao tác dùng đúng luồng của trang Blacklist (đồng bộ mọi server, có audit).</p>
+
+<p>
+  {{if .Data.All}}<a href="/admin/ai">Chỉ mục chưa xử lý</a> · <strong>Tất cả</strong>
+  {{else}}<strong>Chưa xử lý</strong> · <a href="/admin/ai?all=1">Tất cả</a>{{end}}
+</p>
+
+<table>
+  <thead><tr><th>ID</th><th>Thời gian</th><th>Loại</th><th>URL</th><th>Verdict</th><th>Lý do của AI</th><th>Entry</th><th>Trạng thái</th><th></th></tr></thead>
+  <tbody>
+  {{range .Data.Items}}
+    <tr>
+      <td>{{.ID}}</td>
+      <td class="small">{{fmtTime .LastSeenAt}}{{if gt .Hits 1}}<br><span class="muted">×{{.Hits}} lần</span>{{end}}</td>
+      <td>
+        {{if eq .Action "created"}}<span class="tag err">AI đã thêm</span>
+        {{else if eq .Action "updated"}}<span class="tag err">AI đã cập nhật</span>
+        {{else if eq .Action "conflict_admin"}}<span class="tag warn">AI đề xuất khác (entry của admin)</span>
+        {{else if eq .Action "conflict_whitelist"}}<span class="tag warn">AI cho là độc hại, entry đang WHITELIST</span>
+        {{else if eq .Action "safe_listed"}}<span class="tag ok">AI cho là an toàn, URL đang bị chặn</span>
+        {{else if eq .Action "suspicious"}}<span class="tag warn">AI nghi ngờ (chưa chặn)</span>
+        {{else}}<span class="tag">{{.Action}}</span>{{end}}
+      </td>
+      <td class="mono">{{.MatchType}}: {{shorten .Value 80}}</td>
+      <td>{{.Verdict}} <span class="muted small">({{printf "%.2f" .Confidence}})</span>
+        <br><span class="muted small">{{.KeyName}}{{with .Model}} · {{.}}{{end}}{{with .ExternalID}} · #{{shorten . 24}}{{end}}</span></td>
+      <td class="small">{{shorten .Reason 200}}</td>
+      <td>{{with .EntryID}}<a href="/admin/entries/{{deref .}}/edit">#{{deref .}}</a>{{end}}
+        {{if .EntryID}}{{if .EntryStatus}}<br><span class="tag{{if eq .EntryStatus "WHITELIST"}} ok{{end}}">{{.EntryStatus}}</span>{{else}}<br><span class="muted small">đã gỡ</span>{{end}}{{end}}</td>
+      <td class="small">{{if .AcknowledgedAt}}{{with .Resolution}}{{.}}{{end}} · {{with .AcknowledgedBy}}{{.}}{{end}}<br>{{fmtTimePtr .AcknowledgedAt}}{{else}}<span class="tag warn">chưa xử lý</span>{{end}}</td>
+      <td>
+        {{if not .AcknowledgedAt}}
+        <form method="post" action="/admin/ai/{{.ID}}/ack" class="inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          <button type="submit" class="primary">Xác nhận</button>
+        </form>
+        {{if eq .EntryStatus "BLACKLIST"}}
+        <form method="post" action="/admin/ai/{{.ID}}/remove" class="inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          <button type="submit" class="danger" title="Xóa entry khỏi blacklist; AI sẽ không thêm lại">Gỡ</button>
+        </form>
+        <form method="post" action="/admin/ai/{{.ID}}/whitelist" class="inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
+          <button type="submit" title="Chuyển entry sang WHITELIST (luôn được cho qua)">Chuyển WHITELIST</button>
+        </form>
+        {{end}}
+        {{end}}
+      </td>
+    </tr>
+  {{else}}
+    <tr><td colspan="9" class="muted">Không có thông báo nào.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{with .Data.NextURL}}<p><a href="{{.}}">Trang sau →</a></p>{{end}}
+{{end}}

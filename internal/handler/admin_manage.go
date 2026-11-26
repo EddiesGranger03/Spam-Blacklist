@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -156,9 +157,10 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 type apiKeysData struct {
-	Keys   []model.APIKey
-	NewKey string
-	NewFor string
+	Keys      []model.APIKey
+	NewKey    string
+	NewFor    string
+	AllScopes []string
 }
 
 // apiKeysPage hiển thị trang quản lý API key.
@@ -174,21 +176,22 @@ func (h *Handler) renderAPIKeys(w http.ResponseWriter, r *http.Request, d apiKey
 		return
 	}
 
-	d.Keys = keys
+	d.Keys, d.AllScopes = keys, model.Scopes
 	pd := h.newPage(r, "API keys", "apikeys", d)
 	pd.Error = errMsg
 	h.render(w, http.StatusOK, "apikeys", "layout", pd)
 }
 
 // createKey tạo API key mới với các tham số đã nhập và trả về key đầy đủ (chỉ hiện một lần).
-func (h *Handler) createKey(r *http.Request, name string, rps, maxBatch int, quota int64, exp *time.Time, rotatedFrom *int64) (string, error) {
+func (h *Handler) createKey(r *http.Request, name string, rps, maxBatch int, quota int64, exp *time.Time, rotatedFrom *int64,
+	scopes []string) (string, error) {
 	full, prefix, hash, err := apikey.Generate()
 	if err != nil {
 		return "", err
 	}
 
 	_, err = h.Store.CreateAPIKey(r.Context(), store.NewAPIKey{Name: name, Prefix: prefix, KeyHash: hash,
-		RPSLimit: rps, MaxBatch: maxBatch, DailyQuota: quota, ExpiresAt: exp, RotatedFrom: rotatedFrom}, h.actorFrom(r))
+		RPSLimit: rps, MaxBatch: maxBatch, DailyQuota: quota, ExpiresAt: exp, RotatedFrom: rotatedFrom, Scopes: scopes}, h.actorFrom(r))
 	return full, err
 }
 
@@ -207,18 +210,17 @@ func (h *Handler) apiKeyCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// max_batch: để trống hoặc 0 = giữ như cũ (burst bằng rps_limit); 1..MaxBatch = cho phép 1 lần gọi
-	// batch tới ngần ấy mục (tốc độ duy trì vẫn bị rps_limit chặn).
-	maxBatch := 0
+	// Scope (mặc định check) quyết định trần của max_batch, xem formMaxBatch.
+	scopes, msg := h.formScopes(r, true)
+	if msg != "" {
+		h.renderAPIKeys(w, r, apiKeysData{}, msg)
+		return
+	}
 
-	if v := strings.TrimSpace(r.PostFormValue("max_batch")); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil || n < 0 || n > checker.MaxBatch {
-			h.renderAPIKeys(w, r, apiKeysData{}, "Cỡ batch tối đa phải từ 0 đến "+strconv.Itoa(checker.MaxBatch)+" (0 = bằng RPS).")
-			return
-		}
-
-		maxBatch = n
+	maxBatch, msg := h.formMaxBatch(r, scopes)
+	if msg != "" {
+		h.renderAPIKeys(w, r, apiKeysData{}, msg)
+		return
 	}
 
 	var exp *time.Time
@@ -228,7 +230,7 @@ func (h *Handler) apiKeyCreate(w http.ResponseWriter, r *http.Request) {
 		exp = &t
 	}
 
-	full, err := h.createKey(r, name, rps, maxBatch, quota, exp, nil)
+	full, err := h.createKey(r, name, rps, maxBatch, quota, exp, nil, scopes)
 	if err != nil {
 		h.serverError(w, r, err)
 		return
@@ -292,7 +294,7 @@ func (h *Handler) apiKeyRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	full, err := h.createKey(r, old.Name, old.RPSLimit, old.MaxBatch, old.DailyQuota, old.ExpiresAt, &old.ID)
+	full, err := h.createKey(r, old.Name, old.RPSLimit, old.MaxBatch, old.DailyQuota, old.ExpiresAt, &old.ID, old.Scopes)
 	if err != nil {
 		h.serverError(w, r, err)
 		return
@@ -308,6 +310,91 @@ func (h *Handler) apiKeyRotate(w http.ResponseWriter, r *http.Request) {
 
 	h.APIKeys.Invalidate(old.Prefix)
 	h.renderAPIKeys(w, r, apiKeysData{NewKey: full, NewFor: old.Name + " (xoay từ #" + strconv.FormatInt(old.ID, 10) + ")"}, "")
+}
+
+// formScopes đọc các ô scope của form (name="scopes", nhiều giá trị). Form tạo key không gửi scope nào (client cũ, script)
+// = mặc định {check} như key cũ; form đổi quyền không chọn gì = lỗi (key sẽ không gọi được gì).
+func (h *Handler) formScopes(r *http.Request, defaultCheck bool) ([]string, string) {
+	scopes := r.PostForm["scopes"]
+	if len(scopes) == 0 {
+		if defaultCheck {
+			return []string{model.ScopeCheck}, ""
+		}
+
+		return nil, "Chọn ít nhất một quyền (scope) cho key."
+	}
+
+	for _, sc := range scopes {
+		if !slices.Contains(model.Scopes, sc) {
+			return nil, "Quyền không hợp lệ: " + sc
+		}
+	}
+
+	return scopes, ""
+}
+
+// formMaxBatch đọc max_batch: để trống hoặc 0 = giữ như cũ (burst bằng rps_limit); 1..trần = cho phép 1 lần gọi batch tới
+// ngần ấy mục (tốc độ duy trì vẫn bị rps_limit chặn). Trần là checker.MaxBatch cho key chỉ check; key có ai_write được
+// tới AI_MAX_BATCH vì lô verdict của AI lớn hơn nhiều.
+func (h *Handler) formMaxBatch(r *http.Request, scopes []string) (int, string) {
+	limit := checker.MaxBatch
+	if slices.Contains(scopes, model.ScopeAIWrite) {
+		aiMax, _, _ := h.Cfg.AILimits()
+		limit = max(limit, aiMax)
+	}
+
+	v := strings.TrimSpace(r.PostFormValue("max_batch"))
+	if v == "" {
+		return 0, ""
+	}
+
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 || n > limit {
+		return 0, "Cỡ batch tối đa phải từ 0 đến " + strconv.Itoa(limit) + " (0 = bằng RPS)."
+	}
+
+	return n, ""
+}
+
+// apiKeyScopes đổi quyền (scope) và cỡ batch tối đa của một API key (chỉ role admin, có audit "apikey.scopes").
+func (h *Handler) apiKeyScopes(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+
+	scopes, msg := h.formScopes(r, false)
+	if msg == "" {
+		var maxBatch int
+		if maxBatch, msg = h.formMaxBatch(r, scopes); msg == "" {
+			var k model.APIKey
+
+			k, err = h.Store.SetAPIKeyScopes(r.Context(), id, scopes, maxBatch, h.actorFrom(r))
+			if err == nil {
+				h.APIKeys.Invalidate(k.Prefix)
+				http.Redirect(w, r, "/admin/apikeys?flash=key_scopes", http.StatusSeeOther)
+
+				return
+			}
+		}
+	}
+
+	switch {
+	case msg != "":
+		h.renderAPIKeys(w, r, apiKeysData{}, msg)
+	case errors.Is(err, store.ErrNotFound):
+		http.NotFound(w, r)
+	case errors.Is(err, store.ErrInvalidScope):
+		h.renderAPIKeys(w, r, apiKeysData{}, "Quyền không hợp lệ.")
+	default:
+		h.serverError(w, r, err)
+	}
 }
 
 // auditVerify duyệt chuỗi hash audit và báo dòng hỏng đầu tiên.

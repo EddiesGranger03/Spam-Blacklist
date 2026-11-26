@@ -21,6 +21,17 @@ h1 { font-size:22px; margin:8px 0 12px; } h2 { font-size:17px; margin:0 0 10px; 
 .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; align-items:end; }
 .grid .wide { grid-column:1 / -1; }
 label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+label.inline { flex-direction:row; align-items:center; gap:6px; }
+fieldset { border:1px solid var(--line); border-radius:8px; padding:8px 14px 10px; }
+legend { font-size:13px; color:var(--muted); padding:0 6px; }
+label.choice { flex-direction:row; align-items:flex-start; gap:10px; padding:6px 0; color:var(--fg); }
+label.choice input { margin:4px 0 0; }
+.choice-help { display:block; color:var(--muted); font-size:12px; }
+.row-actions { display:flex; flex-direction:column; align-items:flex-start; gap:8px; }
+.row-actions form.inline { margin:0; }
+.row-actions button, td.nowrap { white-space:nowrap; }
+td.nowrap { word-break:normal; }
+.table-scroll { overflow-x:auto; }
 input, select, button, .btn { font:inherit; }
 input, select { padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--fg); }
 button, .btn { padding:7px 14px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); cursor:pointer; text-decoration:none; display:inline-block; }

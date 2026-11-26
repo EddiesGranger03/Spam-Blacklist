@@ -41,6 +41,8 @@ x-server: &server
     BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-ChangeMe-12345}
     METRICS_TOKEN: ${METRICS_TOKEN:-multi-metrics-token-0123}
     PG_MAX_CONNS: "16"
+    AI_PG_MAX_CONNS: ${AI_PG_MAX_CONNS:-4}         # U3: pool riêng cho ghi AI (0 = dùng chung PG_MAX_CONNS như trước)
+    CHECK_BATCH_WORKERS: ${CHECK_BATCH_WORKERS:-0} # U6: 0 = 4 × GOMAXPROCS
     RATE_LIMIT_RPS: "100000"
     BLOOM_EXPECTED_ITEMS: ${BLOOM_EXPECTED_ITEMS:-1000000}
     FILTER_SNAPSHOT_POLL: ${FILTER_SNAPSHOT_POLL:-5s}
@@ -108,10 +110,13 @@ services:
 
   redis:
     image: redis:7
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # U1: trước đây mem_limit 128m KHÔNG có maxmemory -> OOM-kill sau ~16 phút ở ~12k rps, rồi rate limit fail-open.
+    # U1: luôn đặt maxmemory (< mem_limit, chừa ~1/3 cho overhead/fork) + allkeys-lru. Thiếu nó Redis bị OOM-kill
+    # dưới tải (docs/SCALE_TEST.md 6.6) và rate limit/quota fail-open. Xem docs/RUNBOOK.md "Redis production".
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "${REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "allkeys-lru"]
     ports:
       - "127.0.0.1:${MULTI_REDIS_PORT:-6392}:6379"
-    mem_limit: 128m
+    mem_limit: ${REDIS_MEM:-384m}
 
   server-a:
     <<: *server

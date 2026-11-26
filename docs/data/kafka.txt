@@ -1,0 +1,138 @@
+Kafka: nhat ky request va kenh AI (2026-11-26, 1 server, Postgres/Redis/Kafka cung may dev, URL hit 0, c=32)
+base = code truoc khi them Kafka; off = code moi, KAFKA_BROKERS rong; on = code moi, REQUEST_LOG_ENABLED=true
+
+== round 1 base rate=3000
+requests=75029 elapsed=25.008s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=581µs p99=1.0972ms max=7.2577ms
+status=map[200:75029] blacklisted_responses=0
+== round 1 base max
+requests=390572 elapsed=20.006s rps=19523 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=1.5779ms p95=3.2276ms p99=4.2987ms max=19.7736ms
+status=map[200:390572] blacklisted_responses=0
+== round 1 off rate=3000
+requests=75030 elapsed=25.011s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=565.5µs p99=1.0896ms max=4.5192ms
+status=map[200:75030] blacklisted_responses=0
+== round 1 off max
+requests=433354 elapsed=20.004s rps=21663 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=1.1523ms p95=2.859ms p99=3.8059ms max=13.1732ms
+status=map[200:433354] blacklisted_responses=0
+== round 1 on rate=3000
+requests=75030 elapsed=25.01s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=547.4µs p99=1.1005ms max=5.9338ms
+status=map[200:75030] blacklisted_responses=0
+== round 1 on max
+requests=407506 elapsed=20.005s rps=20370 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=1.5823ms p95=2.7056ms p99=3.8587ms max=8.5686ms
+status=map[200:407506] blacklisted_responses=0
+vsf_request_log_events_total{result="dropped_buffer"} 0
+vsf_request_log_events_total{result="dropped_kafka"} 0
+vsf_request_log_events_total{result="produced"} 642364
+vsf_request_log_events_total{result="seal_error"} 0
+vsf_request_log_rows_total{result="bad"} 0
+vsf_request_log_rows_total{result="db_error"} 0
+vsf_request_log_rows_total{result="written"} 642364
+rows in check_requests: 642364
+== round 2 base rate=3000
+requests=75029 elapsed=25.01s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=556.1µs p99=1.6183ms max=14.5709ms
+status=map[200:75029] blacklisted_responses=0
+== round 2 base max
+requests=481060 elapsed=20.006s rps=24045 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=1.0847ms p95=2.6336ms p99=3.2094ms max=6.9959ms
+status=map[200:481060] blacklisted_responses=0
+== round 2 off rate=3000
+requests=75028 elapsed=25.008s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=539.7µs p99=585.6µs max=2.4208ms
+status=map[200:75028] blacklisted_responses=0
+== round 2 off max
+requests=472526 elapsed=20.007s rps=23618 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=1.1ms p95=2.6482ms p99=3.2454ms max=7.5084ms
+status=map[200:472526] blacklisted_responses=0
+== round 2 on rate=3000
+requests=75029 elapsed=25.011s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=522.6µs p99=1.025ms max=3.9313ms
+status=map[200:75029] blacklisted_responses=0
+== round 2 on max
+requests=380296 elapsed=20.009s rps=19007 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=1.6037ms p95=2.9351ms p99=4.3991ms max=10.2216ms
+status=map[200:380296] blacklisted_responses=0
+vsf_request_log_events_total{result="dropped_buffer"} 0
+vsf_request_log_events_total{result="dropped_kafka"} 0
+vsf_request_log_events_total{result="produced"} 616772
+vsf_request_log_events_total{result="seal_error"} 0
+vsf_request_log_rows_total{result="bad"} 0
+vsf_request_log_rows_total{result="db_error"} 0
+vsf_request_log_rows_total{result="written"} 616772
+rows in check_requests: 1259136
+== Kafka paused 40 s during 3000 rps (request log on)
+requests=210037 elapsed=1m10.011s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=533.8µs p99=628.9µs max=9.6333ms
+status=map[200:210037] blacklisted_responses=0
+vsf_request_log_events_total{result="dropped_buffer"} 0
+vsf_request_log_events_total{result="dropped_kafka"} 120803
+vsf_request_log_events_total{result="produced"} 89234
+vsf_request_log_events_total{result="seal_error"} 0
+vsf_request_log_rows_total{result="bad"} 0
+vsf_request_log_rows_total{result="db_error"} 0
+vsf_request_log_rows_total{result="written"} 89248
+rows in check_requests: 89248
+table size: 17 MB|195
+rows in check_requests: 
+
+== end-to-end (scripts trong scratchpad, Kafka tam)
+api key id for AI = 1
+== HTTP AI endpoints in kafka mode (expect 410 410)
+410 410
+== check risky URL (before AI)
+{"type":"url","input":"http://shopee-trungthuong.example/nhanqua?token=secret123","normalized":"shopee-trungthuong.example/nhanqua?token=secret123","blacklisted":false,"whitelisted":false,"risk":{"level":"dangerous","score":0.82,"reasons":["scam_keywords:trungthuong,nhanqua(+0.60)","brand_in_subdomain:shopee.vn(+0.55)"]}}
+== request log rows (expect 53): 0
+   by result: 
+   plaintext leaked into DB? (expect 0): 0
+   partitions: check_requests_20261126 check_requests_20261126_ts_idx check_requests_20261127 check_requests_20261127_ts_idx check_requests_20261128 check_requests_20261128_ts_idx
+== AI over Kafka (ai-sim, 20 s)
+requests_received=1 verdicts_sent=1 results_received=1
+verdicts: scam=1
+statuses: created=1
+{"status":"created","entry_id":1,"match_type":"exact","value":"shopee-trungthuong.example/nhanqua","external_id":"sim-0e895d52d7814c12668af683","review_token":"2fdbe4ea8777ce726bf335ee4e8088b31ad42c536b77df5a8790b07aa88d266a"}
+== check risky URL (after AI; expect blacklisted)
+{"type":"url","input":"http://shopee-trungthuong.example/nhanqua?token=secret123","normalized":"shopee-trungthuong.example/nhanqua?token=secret123","blacklisted":true,"whitelisted":false,"match":{"entry_id":1,"match_type":"exact","matched_value":"shopee-trungthuong.example/nhanqua","category":"scam","risk_score":91,"status":"BLACKLIST"}}
+== entries created by AI: 1
+== forged review_token must be rejected
+requests_received=0 verdicts_sent=0 results_received=0
+verdicts: 
+statuses: 
+google.com blacklisted? (expect 0): 0
+== revoke AI key -> verdicts rejected
+requests_received=0 verdicts_sent=0 results_received=0
+verdicts: 
+
+== Sau khi them hang doi dia (spool): Kafka dung 40 s o 3000 rps
+== 3000 rps for 70 s, Kafka paused from 10 s to 50 s
+requests=210037 elapsed=1m10.01s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=532.8µs p99=1.0537ms max=11.5652ms
+status=map[200:210037] blacklisted_responses=0
+-- right after the run
+vsf_request_log_events_total{result="dropped_buffer"} 0
+vsf_request_log_events_total{result="dropped_kafka"} 0
+vsf_request_log_events_total{result="produced"} 89410
+vsf_request_log_events_total{result="replayed"} 120627
+vsf_request_log_events_total{result="seal_error"} 0
+vsf_request_log_events_total{result="spooled"} 120627
+vsf_request_log_rows_total{result="bad"} 0
+vsf_request_log_rows_total{result="db_error"} 0
+vsf_request_log_rows_total{result="written"} 210052
+vsf_request_log_spool_bytes 0
+-- after recovery (waited 2 s)
+vsf_request_log_events_total{result="dropped_buffer"} 0
+vsf_request_log_events_total{result="dropped_kafka"} 0
+vsf_request_log_events_total{result="produced"} 89410
+vsf_request_log_events_total{result="replayed"} 120627
+vsf_request_log_events_total{result="seal_error"} 0
+vsf_request_log_events_total{result="spooled"} 120627
+vsf_request_log_rows_total{result="bad"} 0
+vsf_request_log_rows_total{result="db_error"} 0
+vsf_request_log_rows_total{result="written"} 210052
+vsf_request_log_spool_bytes 0
+checks sent=210037 rows in check_requests=210052 duplicates=34
+spool files left: current.spool 

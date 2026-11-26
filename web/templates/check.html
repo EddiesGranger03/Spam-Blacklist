@@ -26,6 +26,16 @@
     {{else}}
       <div class="flash ok"><strong>An toàn</strong> – không có trong blacklist.</div>
     {{end}}
+    {{with .Risk}}
+      <div class="flash err"><strong>{{if eq .Level "dangerous"}}CẢNH BÁO: NGUY HIỂM{{else}}CẢNH BÁO: NGHI NGỜ{{end}}</strong>
+        – sơ loại theo luật (điểm {{printf "%.2f" .Score}}), chưa chặn, chờ AI hoặc admin xác nhận.
+        <div class="mono">{{range .Reasons}}{{.}} {{end}}</div></div>
+    {{end}}
+    {{if .LookalikeReason}}
+      <div class="flash err"><strong>NGHI GIẢ MẠO DOMAIN</strong> –
+        {{if .LookalikeOf}}host nhìn giống <span class="mono">{{.LookalikeOf}}</span>{{else}}tên miền trộn nhiều bảng chữ (vd Latin + Cyrillic){{end}}
+        (lý do: <span class="mono">{{.LookalikeReason}}</span>). Chỉ là tín hiệu, không đổi kết quả blacklist.</div>
+    {{end}}
     <p class="muted">Đã chuẩn hóa: <span class="mono">{{.Normalized}}</span></p>
   {{end}}
 {{end}}

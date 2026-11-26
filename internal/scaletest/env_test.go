@@ -388,19 +388,40 @@ func ensureSeed(t *testing.T, dsn string, rows int) (blacklist int64) {
 }
 
 // tableReads returns (scans, rows) read from the blacklist_entries partitions so far, from pg_stat_user_tables.
-// Postgres flushes backend stats lazily, so this waits ~1.6s first.
+// Postgres flushes backend stats lazily (PG15+: at most once a second while a backend is busy, and later while it is
+// idle), so a single read after a fixed sleep can still miss a scan that finished just before the baseline and then
+// count it against the next measurement. Wait until two reads 1 s apart agree (up to ~15 s) before returning.
 func tableReads(t testing.TB, p *pgxpool.Pool) (scans, rows int64) {
 	t.Helper()
 
-	time.Sleep(1600 * time.Millisecond)
+	read := func() (int64, int64) {
+		var sc, rw int64
 
-	err := p.QueryRow(context.Background(), `SELECT COALESCE(sum(seq_scan + idx_scan),0)::bigint,
-			COALESCE(sum(seq_tup_read + idx_tup_fetch),0)::bigint
-		FROM pg_stat_user_tables WHERE relname LIKE 'blacklist\_entries\_p%'`).Scan(&scans, &rows)
-	if err != nil {
-		t.Fatal(err)
+		err := p.QueryRow(context.Background(), `SELECT COALESCE(sum(seq_scan + idx_scan),0)::bigint,
+				COALESCE(sum(seq_tup_read + idx_tup_fetch),0)::bigint
+			FROM pg_stat_user_tables WHERE relname LIKE 'blacklist\_entries\_p%'`).Scan(&sc, &rw)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return sc, rw
 	}
 
+	time.Sleep(1600 * time.Millisecond)
+	scans, rows = read()
+
+	for i := 0; i < 14; i++ {
+		time.Sleep(time.Second)
+
+		s2, r2 := read()
+		if s2 == scans && r2 == rows {
+			return scans, rows
+		}
+
+		scans, rows = s2, r2
+	}
+
+	t.Logf("tableReads: pg_stat_user_tables still changing after 15 s (scans=%d rows=%d)", scans, rows)
 	return scans, rows
 }
 

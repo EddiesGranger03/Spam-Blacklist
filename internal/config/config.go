@@ -8,7 +8,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -49,6 +51,11 @@ type Config struct {
 	// Nếu để rỗng, store sẽ tự dẫn xuất từ SessionSecret (khi đổi SessionSecret sẽ làm hỏng
 	// việc xác minh các bản ghi cũ, do đó nên đặt khóa riêng).
 	AuditKey string
+
+	// AuditChainShards (AUDIT_CHAIN_SHARDS, 1..64, mặc định 1 = một chuỗi như bản cũ): số chuỗi hash audit song song.
+	// Mỗi chuỗi có khóa riêng nên tối đa ngần ấy transaction ghi entry chạy song song (U4). Chỉ tăng khi MỌI pod đã
+	// chạy bản có migration 010 (xem RUNBOOK): pod bản cũ còn chạy sẽ nối sai và làm verify báo đứt chuỗi.
+	AuditChainShards int
 
 	// DataKey và DataPepper bảo vệ dữ liệu blacklist ở trạng thái lưu trữ (xem internal/seal).
 	// Cả hai đều bắt buộc. Mất một trong hai sẽ khiến dữ liệu đã lưu không thể đọc được.
@@ -92,6 +99,90 @@ type Config struct {
 	FilterMinRebuildGap     time.Duration // FILTER_MIN_REBUILD_GAP, mặc định 5m: khoảng cách tối thiểu giữa hai lần dựng sớm
 
 	RateLimitRPS int
+
+	// LookalikeProtectedFile (LOOKALIKE_PROTECTED_FILE, tùy chọn): file thêm domain được bảo vệ cho tín hiệu
+	// lookalike_of, một domain mỗi dòng, "#" là chú thích. Cộng vào danh sách nhúng sẵn (internal/lookalike/data).
+	LookalikeProtectedFile string
+
+	// Sơ loại URL và hàng đợi cho bộ phận AI (packages urlrisk, urlreview).
+	URLRiskEnabled      bool          // URL_RISK_ENABLED: mặc định tắt
+	URLReviewSampleRate float64       // URL_REVIEW_SAMPLE_RATE: tỉ lệ URL không có dấu hiệu vẫn được đưa vào hàng đợi
+	URLReviewTTL        time.Duration // URL_REVIEW_TTL: thời gian sống của một dòng
+	URLReviewMaxPending int           // URL_REVIEW_MAX_PENDING: số dòng chưa xử lý tối đa
+	URLReviewLease      time.Duration // URL_REVIEW_LEASE: thời gian một URL đã giao cho AI không giao lại
+
+	// AI verdicts (POST /v1/ai/verdicts). 0 = mặc định (xem AILimits).
+	AIMaxBatch     int // AI_MAX_BATCH: số mục tối đa mỗi lô (mặc định 1000, trần 10000)
+	AIMaxBodyBytes int // AI_MAX_BODY_BYTES: kích thước body tối đa (mặc định 8 MiB)
+	AIWriteWorkers int // AI_WRITE_WORKERS: số mục ghi song song trong một lô (mặc định 4, trần 32)
+	// AIPGMaxConns (AI_PG_MAX_CONNS, mặc định 4, 0 = dùng chung pool PG_MAX_CONNS như trước): pool Postgres RIÊNG cho
+	// ghi AI (U3), để ghi hàng loạt không chiếm kết nối của đường check. Cộng thêm vào tổng kết nối mỗi pod.
+	AIPGMaxConns int
+
+	// CheckBatchWorkers (CHECK_BATCH_WORKERS, mặc định 0 = 4 × GOMAXPROCS): trần TOÀN CỤC số mục /v1/check/batch chạy
+	// đồng thời trên một pod, mọi request cộng lại (U6). Mỗi request vẫn chạy tối đa 16 mục song song.
+	CheckBatchWorkers int
+
+	// Kafka (package aibus). KafkaBrokers rỗng = không dùng Kafka, mọi thứ chạy như trước.
+	KafkaBrokers      []string // KAFKA_BROKERS: "host:port,host:port"
+	KafkaCreateTopics bool     // KAFKA_CREATE_TOPICS (mặc định true): tạo topic còn thiếu khi khởi động
+	// Nhật ký request: mọi lượt check được gửi vào topic check.requests SAU khi trả response, rồi ghi DB ở nền.
+	RequestLogEnabled       bool // REQUEST_LOG_ENABLED (mặc định false, cần KAFKA_BROKERS)
+	RequestLogRetentionDays int  // REQUEST_LOG_RETENTION_DAYS (mặc định 7)
+	RequestLogPGMaxConns    int  // REQUEST_LOG_PG_MAX_CONNS (mặc định 2): pool Postgres riêng của consumer nhật ký
+	RequestLogBuffer        int  // REQUEST_LOG_BUFFER (mặc định 65536): sự kiện chờ gửi trong RAM, đầy thì bỏ (đếm)
+	// Hàng đợi đĩa cho sự kiện Kafka chưa nhận (Kafka chết): gửi lại khi Kafka lên. MaxMB 0 = tắt.
+	RequestLogSpoolDir   string // REQUEST_LOG_SPOOL_DIR (mặc định <thư mục tạm>/vsf-request-log-spool/<HTTP_ADDR>)
+	RequestLogSpoolMaxMB int    // REQUEST_LOG_SPOOL_MAX_MB (mặc định 1024)
+	// AITransport: "http" (GET /v1/ai/queue + POST /v1/ai/verdicts, như trước) hoặc "kafka" (topic url.review.*).
+	AITransport string // AI_TRANSPORT
+	// AIKafkaAPIKeyID (AI_KAFKA_API_KEY_ID): API key (scope ai_write) đại diện cho bộ phận AI khi kết luận đến qua Kafka:
+	// tên key là người tạo entry ("ai:<tên>"), thu hồi key thì consumer từ chối mọi kết luận.
+	AIKafkaAPIKeyID int64
+}
+
+// Giá trị của AITransport.
+const (
+	AITransportHTTP  = "http"
+	AITransportKafka = "kafka"
+)
+
+const (
+	defaultAIMaxBatch     = 1000
+	maxAIMaxBatch         = 10_000
+	defaultAIMaxBodyBytes = 8 << 20
+	defaultAIWriteWorkers = 4
+	defaultAIPGMaxConns   = 4
+	maxAIWriteWorkers     = 32
+)
+
+// AILimits trả các giới hạn của endpoint AI đã áp mặc định (Config dựng tay trong test để trống các trường này).
+func (c Config) AILimits() (maxBatch, maxBody, workers int) {
+	maxBatch, maxBody, workers = c.AIMaxBatch, c.AIMaxBodyBytes, c.AIWriteWorkers
+
+	if maxBatch <= 0 {
+		maxBatch = defaultAIMaxBatch
+	}
+
+	if maxBody <= 0 {
+		maxBody = defaultAIMaxBodyBytes
+	}
+
+	if workers <= 0 {
+		workers = defaultAIWriteWorkers
+	}
+
+	return min(maxBatch, maxAIMaxBatch), maxBody, min(workers, maxAIWriteWorkers)
+}
+
+// BatchWorkers trả trần toàn cục của CheckBatch đã áp mặc định (4 × GOMAXPROCS, tối thiểu 16 để một request batch
+// đơn lẻ không chậm hơn trước).
+func (c Config) BatchWorkers() int {
+	if c.CheckBatchWorkers > 0 {
+		return c.CheckBatchWorkers
+	}
+
+	return max(16, 4*runtime.GOMAXPROCS(0))
 }
 
 // Load: Đọc cấu hình từ các biến môi trường, gán giá trị mặc định và kiểm tra tính hợp lệ.
@@ -136,6 +227,41 @@ func Load() (Config, error) {
 		FilterMinRebuildGap:     getenvDuration("FILTER_MIN_REBUILD_GAP", 5*time.Minute),
 
 		RateLimitRPS: getenvInt("RATE_LIMIT_RPS", 100),
+
+		LookalikeProtectedFile: getenv("LOOKALIKE_PROTECTED_FILE", ""),
+
+		URLRiskEnabled:      getenvBool("URL_RISK_ENABLED", false),
+		URLReviewSampleRate: getenvFloat("URL_REVIEW_SAMPLE_RATE", 0.001),
+		URLReviewTTL:        getenvDuration("URL_REVIEW_TTL", 72*time.Hour),
+		URLReviewMaxPending: getenvInt("URL_REVIEW_MAX_PENDING", 100_000),
+		URLReviewLease:      getenvDuration("URL_REVIEW_LEASE", 15*time.Minute),
+
+		AIMaxBatch:     getenvInt("AI_MAX_BATCH", defaultAIMaxBatch),
+		AIMaxBodyBytes: getenvInt("AI_MAX_BODY_BYTES", defaultAIMaxBodyBytes),
+		AIWriteWorkers: getenvInt("AI_WRITE_WORKERS", defaultAIWriteWorkers),
+		AIPGMaxConns:   getenvInt("AI_PG_MAX_CONNS", defaultAIPGMaxConns),
+
+		CheckBatchWorkers: getenvInt("CHECK_BATCH_WORKERS", 0),
+
+		KafkaCreateTopics:       getenvBool("KAFKA_CREATE_TOPICS", true),
+		RequestLogEnabled:       getenvBool("REQUEST_LOG_ENABLED", false),
+		RequestLogRetentionDays: getenvInt("REQUEST_LOG_RETENTION_DAYS", 7),
+		RequestLogPGMaxConns:    getenvInt("REQUEST_LOG_PG_MAX_CONNS", 2),
+		RequestLogBuffer:        getenvInt("REQUEST_LOG_BUFFER", 65536),
+		RequestLogSpoolMaxMB:    getenvInt("REQUEST_LOG_SPOOL_MAX_MB", 1024),
+		AITransport:             strings.ToLower(getenv("AI_TRANSPORT", AITransportHTTP)),
+		AIKafkaAPIKeyID:         int64(getenvInt("AI_KAFKA_API_KEY_ID", 0)),
+	}
+
+	// Mỗi tiến trình (theo địa chỉ nghe) một thư mục: nhiều server trên một máy không ghi lẫn nhau, và server khởi động lại
+	// cùng địa chỉ thì gửi tiếp phần còn lại.
+	c.RequestLogSpoolDir = getenv("REQUEST_LOG_SPOOL_DIR",
+		filepath.Join(os.TempDir(), "vsf-request-log-spool", strings.NewReplacer(":", "_", "/", "_", "\\", "_").Replace(c.HTTPAddr)))
+
+	for _, b := range strings.Split(getenv("KAFKA_BROKERS", ""), ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			c.KafkaBrokers = append(c.KafkaBrokers, b)
+		}
 	}
 	c.RedisPassword = getenv("REDIS_PASSWORD", "")
 	c.MetricsToken = getenv("METRICS_TOKEN", "")
@@ -153,7 +279,37 @@ func Load() (Config, error) {
 	if err := checkPositive("RATE_LIMIT_RPS", c.RateLimitRPS, math.MaxInt32); err != nil {
 		return c, err
 	}
+	if !(c.URLReviewSampleRate >= 0 && c.URLReviewSampleRate <= 1) {
+		return c, fmt.Errorf("URL_REVIEW_SAMPLE_RATE phải trong 0..1, nhận %v", c.URLReviewSampleRate)
+	}
+
+	if err := checkPositive("URL_REVIEW_MAX_PENDING", c.URLReviewMaxPending, 10_000_000); err != nil {
+		return c, err
+	}
+
+	if err := checkPositive("AI_MAX_BATCH", c.AIMaxBatch, maxAIMaxBatch); err != nil {
+		return c, err
+	}
+	if err := checkPositive("AI_MAX_BODY_BYTES", c.AIMaxBodyBytes, 256<<20); err != nil {
+		return c, err
+	}
+	if err := checkPositive("AI_WRITE_WORKERS", c.AIWriteWorkers, maxAIWriteWorkers); err != nil {
+		return c, err
+	}
+	if c.AIPGMaxConns < 0 || c.AIPGMaxConns > 1000 {
+		return c, fmt.Errorf("AI_PG_MAX_CONNS must be between 0 and 1000, got %d", c.AIPGMaxConns)
+	}
+	if c.CheckBatchWorkers < 0 || c.CheckBatchWorkers > 100_000 {
+		return c, fmt.Errorf("CHECK_BATCH_WORKERS must be between 0 and 100000, got %d", c.CheckBatchWorkers)
+	}
+	if err := c.validateKafka(); err != nil {
+		return c, err
+	}
 	c.AuditKey = getenv("AUDIT_HMAC_KEY", "")
+	c.AuditChainShards = getenvInt("AUDIT_CHAIN_SHARDS", 1)
+	if err := checkPositive("AUDIT_CHAIN_SHARDS", c.AuditChainShards, 64); err != nil { // 64 = store.MaxAuditShards
+		return c, err
+	}
 	c.DataKey = getenv("DATA_KEY", "")
 	c.DataPepper = getenv("DATA_PEPPER", "")
 	c.DataKeyVersion = getenvInt("DATA_KEY_VERSION", 1)
@@ -425,4 +581,36 @@ func KeyFingerprint(key string) string {
 	sum := sha256.Sum256([]byte(key))
 
 	return hex.EncodeToString(sum[:8])
+}
+
+// validateKafka kiểm tra các thiết lập Kafka: tính năng cần Kafka mà thiếu KAFKA_BROKERS là lỗi khởi động, không âm thầm tắt.
+func (c Config) validateKafka() error {
+	if err := checkPositive("REQUEST_LOG_RETENTION_DAYS", c.RequestLogRetentionDays, 90); err != nil {
+		return err
+	}
+	if err := checkPositive("REQUEST_LOG_PG_MAX_CONNS", c.RequestLogPGMaxConns, 100); err != nil {
+		return err
+	}
+	if err := checkPositive("REQUEST_LOG_BUFFER", c.RequestLogBuffer, 10_000_000); err != nil {
+		return err
+	}
+	if c.RequestLogSpoolMaxMB < 0 || c.RequestLogSpoolMaxMB > 1<<20 {
+		return fmt.Errorf("REQUEST_LOG_SPOOL_MAX_MB phải trong 0..%d, nhận %d", 1<<20, c.RequestLogSpoolMaxMB)
+	}
+
+	switch c.AITransport {
+	case AITransportHTTP:
+	case AITransportKafka:
+		if c.AIKafkaAPIKeyID <= 0 {
+			return fmt.Errorf("AI_TRANSPORT=kafka cần AI_KAFKA_API_KEY_ID (id của API key có scope ai_write)")
+		}
+	default:
+		return fmt.Errorf("AI_TRANSPORT phải là %q hoặc %q, nhận %q", AITransportHTTP, AITransportKafka, c.AITransport)
+	}
+
+	if len(c.KafkaBrokers) == 0 && (c.RequestLogEnabled || c.AITransport == AITransportKafka) {
+		return fmt.Errorf("REQUEST_LOG_ENABLED=true hoặc AI_TRANSPORT=kafka cần KAFKA_BROKERS")
+	}
+
+	return nil
 }

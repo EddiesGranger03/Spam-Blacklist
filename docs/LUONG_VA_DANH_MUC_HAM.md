@@ -57,7 +57,7 @@ flowchart TD
 
 **Điểm quan trọng cần nhớ:**
 - Khi [`SetSealer`](../internal/store/sealed.go#L16) được gọi ở bước khởi động, nó đồng thời gọi [`normalize.SetHasher`](../internal/normalize/key.go#L48) để gắn HMAC-SHA256 vào [`MakeKey`](../internal/normalize/key.go#L51). Từ đó mọi hash lookup đều dùng `DATA_PEPPER` qua HMAC-SHA256 thay vì fallback `xxhash`.
-- [`Migrate`](../internal/store/store.go#L103) chạy dưới lock Postgres `pg_advisory_lock(727274)` gồm: SQL migrations -> [`convertToSealed`](../internal/store/sealmigrate.go#L29) -> [`VerifyKeys`](../internal/store/keys.go#L79) -> [`runURLPathMigration`](../internal/store/urlmigrate.go#L50).
+- [`Migrate`](../internal/store/store.go#L103) chạy dưới lock Postgres `pg_advisory_lock(727274)` gồm: SQL migrations -> [`convertToSealed`](../internal/store/sealmigrate.go#L29) -> [`VerifyKeys`](../internal/store/keys.go#L79) -> [`runURLPathMigration`](../internal/store/urlmigrate.go#L57).
 - **Khởi động từ snapshot, không quét bảng.** [`Syncer.Bootstrap`](../internal/snapshot/syncer.go#L200) thử [`LoadNewer`](../internal/snapshot/syncer.go#L85) trước: đọc snapshot mới nhất từ Postgres (`filter_snapshots`/`filter_snapshot_chunks`), [`Decode`](../internal/snapshot/snapshot.go#L129) kiểm CRC-64, so cursor trong file với metadata, rồi [`Feed.Install`](../internal/changefeed/changefeed.go#L214) replay `change_log` sau cursor vào lớp delta/removed **trước khi** swap (không có lúc filter đang phục vụ thiếu thay đổi). Không có snapshot dùng được thì chỉ pod giành được advisory lock (leader) gọi [`BuildAndPublish`](../internal/snapshot/syncer.go#L135); pod khác chờ và lặp lại. Snapshot già hơn 23h (`ErrStale`) bị từ chối vì `change_log` giữ 24h.
 - Sau khi ready, bốn vòng nền chạy qua [`supervise`](../cmd/server/supervise.go#L26): `Feed.RunSync` (catch-up `change_log`), `Feed.Subscribe` (Redis Pub/Sub, chỉ khi có `REDIS_ADDR`), `Syncer.Run` (leader dựng snapshot mỗi `FILTER_SNAPSHOT_INTERVAL`; mọi pod tìm snapshot mới mỗi `FILTER_SNAPSHOT_POLL`) và `backgroundJobs`.
 - Hai vòng lặp nền (`changefeed` và `backgroundJobs`) đều chạy qua [`supervise`](../cmd/server/supervise.go#L26) / [`runGuarded`](../cmd/server/supervise.go#L42): nếu bị panic sẽ recover, tăng metric `BackgroundPanics`, nghỉ `5s` (`loopRestartDelay`) rồi tự khởi động lại.
@@ -241,17 +241,22 @@ flowchart TD
 #### [`internal/normalize/url.go`](../internal/normalize/url.go)
 - [`URLParts.Host`](../internal/normalize/url.go#L23), [`URLParts.Full`](../internal/normalize/url.go#L37): Trả về phần host/port hoặc URL chuẩn hóa đầy đủ từ struct `URLParts`.
 - [`isTracking`](../internal/normalize/url.go#L53): Nhận diện tham số tracking (`utm_*`, `fbclid`, `gclid`, `mc_cid`, `mc_eid`, `igshid`, `yclid`, `msclkid`) để loại bỏ.
-- [`ParseURL`](../internal/normalize/url.go#L59): Hàm chuẩn hóa URL trung tâm (tối đa 2048 ký tự): đổi `\` thành `/`, chỉ nhận `http`/`https`, bỏ `www.` nếu còn dấu chấm, chuẩn hóa IPv4 cũ (`legacyIPv4`), IDNA `ToASCII`, bỏ port 80/443, chuẩn hóa path (`canonicalPath`), xóa tracking query param và sort query.
-- [`domainChain`](../internal/normalize/url.go#L134): Sinh chuỗi domain từ host đầy đủ thu hẹp dần tới `eTLD+1` qua `publicsuffix`.
-- [`pathPrefixes`](../internal/normalize/url.go#L160): Sinh danh sách tiền tố đường dẫn tăng dần (`host`, `host/a`, `host/a/b`...) phục vụ match kiểu `prefix`.
-- [`canonicalPath`](../internal/normalize/url.go#L190): Unescape ký tự unreserved, bỏ `;param`, xử lý `.` và `..`, lowercase ASCII (nhờ bộ helper [`isHex`](../internal/normalize/url.go#L248), [`unhex`](../internal/normalize/url.go#L253), [`isUnreserved`](../internal/normalize/url.go#L265)).
-- [`backslashesToSlashes`](../internal/normalize/url.go#L275): Chuyển `\` thành `/` trước khi parse URL.
-- [`legacyIPv4`](../internal/normalize/url.go#L291) & [`parseIPv4Part`](../internal/normalize/url.go#L332): Giải mã các IPv4 viết tắt/hex/octal (chống lách luật URL).
+- [`ParseURL`](../internal/normalize/url.go#L59): Hàm chuẩn hóa URL trung tâm (tối đa `MaxURLLength` = 2048 ký tự): bỏ ký tự điều khiển/khoảng trắng đầu-cuối và tab/LF/CR ở bất kỳ đâu (WHATWG), đổi `\` thành `/`, chỉ xét scheme ở đầu chuỗi (`hasScheme`), giải mã percent-encoding trong host (`decodeHostPercent`), escape `%` lẻ (`escapeStrayPercent`), chỉ nhận `http`/`https`, ánh xạ UTS #46 cho host Unicode TRƯỚC khi bỏ `www.`/dấu chấm cuối, chuẩn hóa IPv4 cũ (`legacyIPv4`) và IPv6, IDNA `ToASCII`, từ chối nhãn rỗng, chuẩn hóa port (`canonicalPort`: bỏ số 0 đầu, bỏ 80/443), chuẩn hóa path (`canonicalPath`), xóa tracking query param và sort query.
+- [`domainChain`](../internal/normalize/url.go#L165) / [`domainDepth`](../internal/normalize/url.go#L197): Sinh host + chuỗi domain cha tới `eTLD+1` qua `publicsuffix`, tối đa `MaxDomainDepth` (10) nhãn trước eTLD+1 (host luôn có mặt). Entry domain sâu hơn bị `NormalizeEntry` từ chối nên giới hạn không làm sót entry.
+- [`appendPathPrefixes`](../internal/normalize/url.go#L215) / [`pathDepth`](../internal/normalize/url.go#L241): Sinh tiền tố `host`, `host/a`, `host/a/b`... tối đa `MaxPathDepth` (16) tầng, mỗi tiền tố là chuỗi con của `host+path` (không cấp phát theo tầng). An toàn vì entry prefix > 16 tầng bị từ chối khi tạo; URL sâu hơn vẫn được check bằng exact + 16 tầng đầu.
+- [`decodedSlashPath`](../internal/normalize/url.go#L250): Biến thể path coi `%2f` là `/` rồi chuẩn hóa lại (chặn `/x%2Fy` với server giải mã `%2F`, không tạo tiền tố giả kiểu `/safe%2f..%2fevil`).
+- [`canonicalPath`](../internal/normalize/url.go#L274): Unescape ký tự unreserved, bỏ `;param`, xử lý `.` và `..`, lowercase ASCII (nhờ bộ helper [`isHex`](../internal/normalize/url.go#L332), [`unhex`](../internal/normalize/url.go#L337), [`isUnreserved`](../internal/normalize/url.go#L349)).
+- [`stripTabNewline`](../internal/normalize/url.go#L373), [`decodeHostPercent`](../internal/normalize/url.go#L398), [`escapeStrayPercent`](../internal/normalize/url.go#L458), [`canonicalPort`](../internal/normalize/url.go#L491): Các bước chống lách thêm trong đợt gia cố path (mỗi bước trước đây làm URL độc bị trả về "invalid" hoặc ra khóa khác).
+- [`backslashesToSlashes`](../internal/normalize/url.go#L513): Chuyển `\` thành `/` trước khi parse URL.
+- [`legacyIPv4`](../internal/normalize/url.go#L529) & [`parseIPv4Part`](../internal/normalize/url.go#L570): Giải mã các IPv4 viết tắt/hex/octal (chống lách luật URL).
 
 #### [`internal/normalize/normalize.go`](../internal/normalize/normalize.go)
-- [`NormalizeEntry`](../internal/normalize/normalize.go#L6): Dùng khi **tạo/sửa/import** 1 blacklist entry; kiểm tra rule lưu DB (SĐT chỉ nhận `exact`; URL `domain` chỉ giữ host, `prefix` giữ host+path không query, `exact` giữ `Full`) và trả về `Key` duy nhất để lưu.
-- [`Candidates`](../internal/normalize/normalize.go#L58): Dùng khi **tra cứu** (`checker.CheckRegion`); sinh mọi `Key` ứng viên có thể khớp (với URL sinh đủ `exact`, các `pathPrefixes` dạng `prefix`, và `domainChain` dạng `domain`).
-- [`CanonicalURLValue`](../internal/normalize/normalize.go#L94): Dùng bởi `store/urlmigrate.go` để chuẩn hóa lại giá trị URL đã có sẵn trong DB.
+- [`NormalizeEntry`](../internal/normalize/normalize.go#L6): Dùng khi **tạo/sửa/import** 1 blacklist entry; kiểm tra rule lưu DB (SĐT chỉ nhận `exact`; URL `domain` chỉ giữ host và tối đa 10 nhãn trước eTLD+1, `prefix` giữ host+path không query và tối đa 16 tầng, `exact` giữ `Full`; dạng chuẩn không quá 2048 ký tự) và trả về `Key` duy nhất để lưu.
+- [`Candidates`](../internal/normalize/normalize.go#L74): Dùng khi **tra cứu** (`checker.CheckRegion`); SĐT 1 khóa, URL gọi `urlCandidates`.
+- [`urlCandidates`](../internal/normalize/normalize.go#L116): `keys[0]` = exact của `Full()` (khóa cache), rồi exact không query, các tiền tố prefix (≤ 16 tầng) và `domainChain`; thêm biến thể host không port và path giải mã `%2f` (khử trùng bằng map chỉ khi có biến thể). Tối đa `maxURLCandidates` khóa; O(len) tìm ranh giới + O(tổng độ dài) băm. Chỉ thêm khóa, không đổi khóa dạng chuẩn nên entry cũ vẫn khớp. Khóa biến thể mang `Key.Broadened` (và cờ nội bộ `decoded` cho cách hiểu `%2f` = `/`).
+- [`WhitelistEligible`](../internal/normalize/normalize.go#L202): WHITELIST chỉ được thắng khi khớp một khóa không `Broadened` (không qua host bỏ port / exact bỏ query), và nếu URL có `%2f` thì prefix/exact còn phải khớp cả cách hiểu giải mã (domain không phụ thuộc path). Chặn open redirect `site.com/redirect?to=evil.com` qua whitelist exact `site.com/redirect`. BLACKLIST khớp qua mọi khóa.
+- [`URLEntryWithinLimits`](../internal/normalize/normalize.go#L224): Cho migration biết entry cũ nào vượt giới hạn tầng (báo `too_deep` trong audit).
+- [`CanonicalURLValue`](../internal/normalize/normalize.go#L239): Dùng bởi `store/urlmigrate.go` để chuẩn hóa lại giá trị URL đã có sẵn trong DB. Bất biến "giữ khóa dữ liệu đang lưu" được kiểm bằng `TestEntryKeysUnchangedForStoredData` (corpus golden `testdata/entry_keys_golden.tsv` sinh từ luật trước đợt gia cố).
 
 #### [`internal/seal/seal.go`](../internal/seal/seal.go)
 - [`WithRetiredKeys`](../internal/seal/seal.go#L53): Option truyền map key các phiên bản cũ vào `seal.New`.
@@ -324,9 +329,10 @@ flowchart TD
 - [`SetCacheSealer`](../internal/checker/checker.go#L91): Gắn `seal.Sealer` để mã hóa/giải mã payload cache Redis.
 - [`ValidRegion`](../internal/checker/checker.go#L102): Kiểm tra mã vùng SĐT có hợp lệ không (dùng ở `/v1/check`).
 - [`Check`](../internal/checker/checker.go#L117): Shorthand gọi `CheckRegion` với `defaultRegion`.
-- [`CheckRegion`](../internal/checker/checker.go#L123): Pipeline tra cứu đơn lẻ: `Candidates` -> `Bloom.Test` -> `Cache.Get` (check hết hạn `Exp`) -> `singleflight.Do` (dùng `context.WithoutCancel(ctx)` + timeout 3s) -> `finder.FindMatches` -> `bestWithExpiry` -> `sealCache` -> `Cache.Set`.
+- [`CheckRegion`](../internal/checker/checker.go#L148): Pipeline tra cứu đơn lẻ: `Candidates` -> `Bloom.Test` -> `Cache.Get` (check hết hạn `Exp`) -> `singleflight.Do` (dùng `context.WithoutCancel(ctx)` + timeout 3s) -> `finder.FindMatches` -> `dropBroadenedWhitelist` -> `bestWithExpiry` -> `sealCache` -> `Cache.Set`.
 - [`finish`](../internal/checker/checker.go#L201): Helper hoàn thiện kết quả, ghi metric layer & latency.
-- [`best`](../internal/checker/checker.go#L213) & [`bestWithExpiry`](../internal/checker/checker.go#L219): Chọn bản ghi match có `RiskScore` cao nhất (nếu bằng nhau chọn `ID` nhỏ nhất) và xác định thời điểm hết hạn sớm nhất cho cache.
+- [`dropBroadenedWhitelist`](../internal/checker/checker.go#L306): Bỏ entry WHITELIST chỉ khớp qua khóa mở rộng (`normalize.WhitelistEligible`) trước khi chọn kết quả, ở cả đường replica lẫn primary; không cấp phát khi không bỏ gì. Trang "Check thử" (`annotateWhitelist`) áp dụng cùng quy tắc.
+- [`best`](../internal/checker/checker.go#L325) & [`bestWithExpiry`](../internal/checker/checker.go#L334): Chọn bản ghi match có `RiskScore` cao nhất (nếu bằng nhau chọn `ID` nhỏ nhất) và xác định thời điểm hết hạn sớm nhất cho cache.
 - [`CheckBatch`](../internal/checker/checker.go#L238): Chạy song song tối đa 16 goroutines cho tối đa `MaxBatch = 100` item, giữ đúng thứ tự mảng kết quả.
 - [`checkItem`](../internal/checker/checker.go#L270): Bọc `CheckRegion` với `defer recover()` để cô lập panic từng phần tử trong batch (tăng metric `CheckPanics`).
 - [`sealCache`](../internal/checker/checker.go#L297) & [`openCache`](../internal/checker/checker.go#L307): Mã hóa/giải mã JSON cached verdict trong Redis bằng `cacheSealer` với `cacheAAD = "check-cache"`.
@@ -400,13 +406,14 @@ flowchart TD
 - [`logout`](../internal/handler/admin_auth.go#L172): Xóa session khỏi DB, clear cookie và redirect.
 
 #### [`internal/handler/admin_entries.go`](../internal/handler/admin_entries.go)
-- [`actorOf`](../internal/handler/admin_entries.go#L19): Lấy thông tin `model.Actor` từ session hoặc trạng thái `AuthDisabled`.
-- [`listEntries`](../internal/handler/admin_entries.go#L50): Hiển thị danh sách blacklist (phân trang keyset, tìm kiếm exact theo value đã chuẩn hóa).
-- [`renderForm`](../internal/handler/admin_entries.go#L126), [`newEntryForm`](../internal/handler/admin_entries.go#L137), [`parseEntryForm`](../internal/handler/admin_entries.go#L142): Render và parse dữ liệu form thêm/sửa entry (kèm `Store.ParseExpiry` và `EntryInput.Validate`).
-- [`createEntry`](../internal/handler/admin_entries.go#L173), [`entryID`](../internal/handler/admin_entries.go#L205), [`editEntryForm`](../internal/handler/admin_entries.go#L211), [`updateEntry`](../internal/handler/admin_entries.go#L238), [`deleteEntry`](../internal/handler/admin_entries.go#L270): Các handler CRUD entry cho Editor/Admin.
-- [`afterWrite`](../internal/handler/admin_entries.go#L292): Gọi ngay `Feed.SyncNow` sau mỗi thao tác ghi để Bloom & cache Epoch cập nhật tức thì.
-- [`userMessage`](../internal/handler/admin_entries.go#L299): Chuyển đổi lỗi kỹ thuật thành thông báo thân thiện cho người dùng Admin UI.
-- [`checkPage`](../internal/handler/admin_entries.go#L311) & [`checkSubmit`](../internal/handler/admin_entries.go#L316): Trang tra cứu thử trong Admin UI (gọi trực tiếp `Checker.CheckRegion`).
+- [`actorOf`](../internal/handler/admin_entries.go#L22): Lấy thông tin `model.Actor` từ session hoặc trạng thái `AuthDisabled`.
+- [`listEntries`](../internal/handler/admin_entries.go#L85): Hiển thị danh sách blacklist (phân trang keyset, tìm kiếm exact theo value đã chuẩn hóa).
+- [`renderForm`](../internal/handler/admin_entries.go#L171), [`newEntryForm`](../internal/handler/admin_entries.go#L187), [`parseEntryForm`](../internal/handler/admin_entries.go#L192): Render và parse dữ liệu form thêm/sửa entry (kèm `Store.ParseExpiry` và `EntryInput.Validate`).
+- [`suggestURLMatchType`](../internal/handler/admin_entries.go#L63): Entry URL để match_type mặc định (domain) nhưng có path/query/port: `createEntry` không lưu mà hiện lại form với `prefix` (có query thì `exact`) chọn sẵn và giải thích (`entryForm.Notice`), để admin xác nhận; SĐT không đi qua nhánh này. `web/static/entries.js` (`vsfMatchHint`) hiện gợi ý tức thời khi gõ (chỉ tham khảo, server quyết định).
+- [`createEntry`](../internal/handler/admin_entries.go#L224), [`entryID`](../internal/handler/admin_entries.go#L270), [`editEntryForm`](../internal/handler/admin_entries.go#L276), [`updateEntry`](../internal/handler/admin_entries.go#L303), [`deleteEntry`](../internal/handler/admin_entries.go#L358): Các handler CRUD entry cho Editor/Admin.
+- [`afterWrite`](../internal/handler/admin_entries.go#L383): Gọi ngay `Feed.SyncNow` sau mỗi thao tác ghi để Bloom & cache Epoch cập nhật tức thì.
+- [`userMessage`](../internal/handler/admin_entries.go#L394): Chuyển đổi lỗi kỹ thuật thành thông báo thân thiện cho người dùng Admin UI.
+- [`checkPage`](../internal/handler/admin_entries.go#L406) & [`checkSubmit`](../internal/handler/admin_entries.go#L411): Trang tra cứu thử trong Admin UI (gọi trực tiếp `Checker.CheckRegion`).
 
 #### [`internal/handler/admin_import.go`](../internal/handler/admin_import.go)
 - [`importJob.view`](../internal/handler/admin_import.go#L57), [`newImportJobs`](../internal/handler/admin_import.go#L72), [`importJobs.add`](../internal/handler/admin_import.go#L75), [`importJobs.get`](../internal/handler/admin_import.go#L88): Quản lý lịch sử tối đa 20 job import gần nhất trong RAM để UI poll tiến độ.
@@ -492,8 +499,8 @@ flowchart TD
 - [`RotatePepper`](../internal/store/pepper.go#L45): Dùng bởi `cmd/rotate-pepper` (chỉ chạy offline); giải mã `value`, tính lại `value_hash` và `value_blind` bằng pepper mới rồi `UPDATE` để Postgres tự động di chuyển dòng sang partition tương ứng.
 
 #### [`internal/store/urlmigrate.go`](../internal/store/urlmigrate.go)
-- [`runURLPathMigration`](../internal/store/urlmigrate.go#L50): Chạy 1 lần idempotent trong `Migrate` (mốc `007_url_canonical_v3`) để chuẩn hóa lại các URL đã lưu theo rule `CanonicalURLValue` mới.
-- [`canonicalizeURLPaths`](../internal/store/urlmigrate.go#L114), [`protectiveExpiry`](../internal/store/urlmigrate.go#L217), [`applyURLMoves`](../internal/store/urlmigrate.go#L237): Quét theo page (`5000`), gom move theo chunk (`2000`), nếu hai URL cũ sau khi chuẩn hóa trùng khóa nhau thì giữ lại bản ghi thắng (điểm rủi ro cao nhất / ID nhỏ nhất + hạn giữ bảo vệ lâu hơn), xóa bản ghi thua và ghi `change_log`.
+- [`runURLPathMigration`](../internal/store/urlmigrate.go#L57): Chạy 1 lần idempotent trong `Migrate` (mốc `008_url_canonical_v4`; v4 thêm port có số 0 đầu và báo `too_deep`/`too_deep_ids` cho entry vượt giới hạn tầng) để chuẩn hóa lại các URL đã lưu theo rule `CanonicalURLValue` mới.
+- [`canonicalizeURLPaths`](../internal/store/urlmigrate.go#L121), [`protectiveExpiry`](../internal/store/urlmigrate.go#L231), [`applyURLMoves`](../internal/store/urlmigrate.go#L251): Quét theo page (`5000`), gom move theo chunk (`2000`), nếu hai URL cũ sau khi chuẩn hóa trùng khóa nhau thì giữ lại bản ghi thắng (điểm rủi ro cao nhất / ID nhỏ nhất + hạn giữ bảo vệ lâu hơn), xóa bản ghi thua và ghi `change_log`.
 
 ---
 

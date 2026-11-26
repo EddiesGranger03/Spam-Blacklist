@@ -143,12 +143,53 @@ type APIKey struct {
 	RPSLimit    int        `json:"rps_limit"`
 	MaxBatch    int        `json:"max_batch"` // 0 = burst bằng rps_limit; >0 = cho phép 1 lần gọi tới ngần ấy mục
 	DailyQuota  int64      `json:"daily_quota"`
+	Scopes      []string   `json:"scopes"` // quyền gọi API: ScopeCheck (mặc định), ScopeAIWrite
 	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 	RotatedFrom *int64     `json:"rotated_from,omitempty"`
 	CreatedBy   string     `json:"created_by"`
 	CreatedAt   time.Time  `json:"created_at"`
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+}
+
+// Scope của API key: quyết định key được gọi endpoint nào. Key cũ mặc định chỉ có ScopeCheck (migration 009).
+const (
+	ScopeCheck   = "check"    // GET /v1/check, POST /v1/check/batch
+	ScopeAIWrite = "ai_write" // POST /v1/ai/verdicts: ghi kết quả đánh giá của AI vào blacklist
+)
+
+// Scopes là danh sách scope hợp lệ, theo thứ tự hiển thị.
+var Scopes = []string{ScopeCheck, ScopeAIWrite}
+
+// HasScope cho biết key có scope s hay không. O(len(Scopes)), không cấp phát: chạy trên đường check.
+func (k *APIKey) HasScope(s string) bool { return slices.Contains(k.Scopes, s) }
+
+// AINotification là một mục admin cần xem trên trang /admin/ai: AI đã thêm/cập nhật entry, hoặc đề xuất của AI bị bỏ
+// qua (admin thắng AI, entry WHITELIST, verdict safe cho URL đang bị chặn, ...).
+type AINotification struct {
+	ID         int64     `json:"id"`
+	APIKeyID   int64     `json:"api_key_id"`
+	KeyName    string    `json:"key_name"`
+	EntryID    *int64    `json:"entry_id,omitempty"`
+	Type       string    `json:"type"`
+	MatchType  string    `json:"match_type"`
+	Value      string    `json:"value"`
+	Reason     string    `json:"reason"`
+	Verdict    string    `json:"verdict"`
+	Confidence float32   `json:"confidence"`
+	Model      string    `json:"model"`
+	ExternalID string    `json:"external_id"`
+	Action     string    `json:"action"`
+	Hits       int       `json:"hits"`
+	CreatedAt  time.Time `json:"created_at"`
+	LastSeenAt time.Time `json:"last_seen_at"`
+
+	AcknowledgedBy *string    `json:"acknowledged_by,omitempty"`
+	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
+	Resolution     *string    `json:"resolution,omitempty"`
+
+	// EntryStatus: status hiện tại của entry_id ("" = không có entry hoặc entry đã bị xóa). Không lưu, đọc lúc liệt kê.
+	EntryStatus string `json:"entry_status,omitempty"`
 }
 
 type AuditLog struct {

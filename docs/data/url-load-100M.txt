@@ -1,0 +1,222 @@
+# Tải URL 100M request/ngày — 2026-11-22T16:50:53Z
+# stack: 3 server (mem_limit 384m, PG_MAX_CONNS=16) + Postgres 16 + Redis 7 (128 MB) trong Docker (16 CPU, 5,8 GB RAM), bench chạy chung máy
+# dữ liệu: phone=249539 url=804040 
+redis trước: used_memory_human:1.01M 0 keys evicted=evicted_keys:0
+
+=== (a) capacity per server (server A, hit=0.1, 8 s per step) (23:50:54) ===
+phone  hit=0.1 uniform c=8   rps=7539 p50=1.0448ms p99=2.3278ms max=18.0732ms status=map[200:60320] db=6263 share db=10.4% cache_hit_ratio=1.1% 
+phone  hit=0.1 uniform c=16  rps=11974 p50=1.0794ms p99=3.1635ms max=10.4796ms status=map[200:95802] db=9527 share db=9.9% cache_hit_ratio=4.2% 
+phone  hit=0.1 uniform c=32  rps=16683 p50=1.6371ms p99=4.4711ms max=14.1859ms status=map[200:133494] db=12910 share db=9.7% cache_hit_ratio=8.3% 
+phone  hit=0.1 uniform c=64  rps=18877 p50=3.0872ms p99=8.3886ms max=46.6469ms status=map[200:151072] db=13898 share db=9.2% cache_hit_ratio=14.0% 
+phone  hit=0.1 uniform c=128 rps=20283 p50=5.6861ms p99=15.6069ms max=65.0879ms status=map[200:162415] db=13933 share db=8.6% cache_hit_ratio=19.0% 
+url    hit=0.1 uniform c=8   rps=5893 p50=1.0628ms p99=3.7766ms max=8.5225ms status=map[200:47151] db=5689 share db=12.1% cache_hit_ratio=0.0% 
+url    hit=0.1 uniform c=16  rps=7697 p50=1.6255ms p99=6.5241ms max=15.5484ms status=map[200:61598] db=7496 share db=12.2% cache_hit_ratio=0.2% 
+url    hit=0.1 uniform c=32  rps=10218 p50=2.6638ms p99=8.9633ms max=21.2169ms status=map[200:81765] db=9880 share db=12.1% cache_hit_ratio=0.4% 
+url    hit=0.1 uniform c=64  rps=12435 p50=4.3345ms p99=14.656ms max=78.8008ms status=map[200:99547] db=11994 share db=12.0% cache_hit_ratio=0.6% 
+url    hit=0.1 uniform c=128 rps=14224 p50=7.5013ms p99=29.3872ms max=80.6764ms status=map[200:113921] db=13798 share db=12.1% cache_hit_ratio=0.7% 
+url    hit=0.5 uniform c=8   rps=4222 p50=1.753ms p99=3.9427ms max=55.2131ms status=map[200:33789] db=17106 share db=50.6% cache_hit_ratio=1.4% 
+url    hit=0.5 uniform c=16  rps=5995 p50=2.6209ms p99=5.963ms max=27.2606ms status=map[200:47975] db=24051 share db=50.1% cache_hit_ratio=2.0% 
+url    hit=0.5 uniform c=32  rps=7069 p50=4.2074ms p99=10.848ms max=27.4108ms status=map[200:56579] db=28183 share db=49.8% cache_hit_ratio=2.7% 
+url    hit=0.5 uniform c=64  rps=8111 p50=7.0975ms p99=20.4718ms max=40.1864ms status=map[200:64931] db=32105 share db=49.4% cache_hit_ratio=3.4% 
+url    hit=0.5 uniform c=128 rps=8552 p50=13.7645ms p99=43.6087ms max=81.6784ms status=map[200:68552] db=33513 share db=48.9% cache_hit_ratio=4.5% 
+url    hit=0.1 zipf    c=8   rps=6436 p50=1.0704ms p99=3.6973ms max=22.7311ms status=map[200:51495] db=4811 share db=9.3% cache_hit_ratio=23.3% 
+url    hit=0.1 zipf    c=16  rps=9235 p50=1.575ms p99=5.3142ms max=33.0533ms status=map[200:73903] db=6696 share db=9.1% cache_hit_ratio=26.1% 
+url    hit=0.1 zipf    c=32  rps=11669 p50=2.2468ms p99=7.8741ms max=18.1861ms status=map[200:93419] db=8379 share db=9.0% cache_hit_ratio=26.5% 
+url    hit=0.1 zipf    c=64  rps=14016 p50=3.938ms p99=12.0235ms max=32.9192ms status=map[200:112222] db=9847 share db=8.8% cache_hit_ratio=27.6% 
+url    hit=0.1 zipf    c=128 rps=15482 p50=7.2228ms p99=20.6981ms max=37.7443ms status=map[200:123970] db=10901 share db=8.8% cache_hit_ratio=27.6% 
+
+=== (b) sustain 6000 rps over 3 servers for 300s (mixed 50% URL / 50% phone, hit 0.1, uniform) (23:53:42) ===
+-- server 1
+window 0s-1m0s n=119999 rps=2000 p50=1.0455ms p99=5.2389ms max=45.167ms non200=0
+window 1m0s-2m0s n=120000 rps=2000 p50=1.0446ms p99=3.708ms max=33.7799ms non200=0
+window 2m0s-3m0s n=120001 rps=2000 p50=1.0446ms p99=3.6825ms max=94.5205ms non200=0
+window 3m0s-4m0s n=119999 rps=2000 p50=1.0926ms p99=12.1288ms max=56.6329ms non200=0
+window 4m0s-5m0s n=120001 rps=2000 p50=1.0535ms p99=4.5595ms max=38.5538ms non200=0
+requests=600031 elapsed=5m0.061s rps=2000 concurrency=32 hit_ratio=0.10 mode=single kind=mixed
+latency p50=1.0497ms p95=3.0161ms p99=6.3515ms max=94.5205ms
+status=map[200:600031] blacklisted_responses=60146
+seed=1795366423801551700 dist=uniform
+layers(delta) bloom=532292 cache=7479 db=60260 | share bloom=88.7% cache=1.2% db=10.0% | cache_hit_ratio=11.0%
+-- server 2
+window 0s-1m0s n=119999 rps=2000 p50=1.0448ms p99=5.0962ms max=49.6663ms non200=0
+window 1m0s-2m0s n=120000 rps=2000 p50=1.0441ms p99=3.6931ms max=36.6905ms non200=0
+window 2m0s-3m0s n=120001 rps=2000 p50=1.0439ms p99=3.6693ms max=95.4135ms non200=0
+window 3m0s-4m0s n=119999 rps=2000 p50=1.0924ms p99=12.1113ms max=53.7664ms non200=0
+window 4m0s-5m0s n=120001 rps=2000 p50=1.0526ms p99=4.2866ms max=41.1418ms non200=0
+requests=600031 elapsed=5m0.05s rps=2000 concurrency=32 hit_ratio=0.10 mode=single kind=mixed
+latency p50=1.0489ms p95=2.7767ms p99=6.2877ms max=95.4135ms
+status=map[200:600031] blacklisted_responses=60146
+seed=1795366423801551700 dist=uniform
+layers(delta) bloom=532292 cache=13479 db=54260 | share bloom=88.7% cache=2.2% db=9.0% | cache_hit_ratio=19.9%
+-- server 3
+window 0s-1m0s n=120000 rps=2000 p50=1.0465ms p99=4.9782ms max=56.8058ms non200=0
+window 1m0s-2m0s n=120000 rps=2000 p50=1.0455ms p99=3.6818ms max=26.7611ms non200=0
+window 2m0s-3m0s n=120000 rps=2000 p50=1.0454ms p99=3.6895ms max=95.4723ms non200=0
+window 3m0s-4m0s n=120000 rps=2000 p50=1.0989ms p99=12.7796ms max=52.7375ms non200=0
+window 4m0s-5m0s n=120000 rps=2000 p50=1.0539ms p99=4.507ms max=40.0706ms non200=0
+requests=600030 elapsed=5m0.052s rps=2000 concurrency=32 hit_ratio=0.10 mode=single kind=mixed
+latency p50=1.0505ms p95=2.9801ms p99=6.323ms max=95.4723ms
+status=map[200:600030] blacklisted_responses=61114
+seed=1795366423807945600 dist=uniform
+layers(delta) bloom=531245 cache=7367 db=61418 | share bloom=88.5% cache=1.2% db=10.2% | cache_hit_ratio=10.7%
+-- docker stats (mẫu mỗi ~5 s)
+  vsfmulti-postgres-1      cpu_avg=    58% cpu_max=    76% (100%=1 core) mem_max=  669 MiB
+  vsfmulti-redis-1         cpu_avg=    41% cpu_max=    55% (100%=1 core) mem_max=  105 MiB
+  vsfmulti-server-a-1      cpu_avg=    94% cpu_max=   100% (100%=1 core) mem_max=   63 MiB
+  vsfmulti-server-b-1      cpu_avg=    92% cpu_max=    99% (100%=1 core) mem_max=   38 MiB
+  vsfmulti-server-c-1      cpu_avg=    92% cpu_max=    99% (100%=1 core) mem_max=   40 MiB
+redis sau sustain: used_memory_human:95.37M 278512 keys evicted=evicted_keys:124287
+-- postgres counters before: 1824581|75912104|4093178 | after: 2002055|76138549|4193634  (xact_commit|tup_returned|blks_read)
+
+
+=== (c) /v1/check/batch, URL (server A, hit=0.1, 15 s) (00:14:53) ===
+url    batch=100 c=8   req/s=389 items_per_s=38852 p50=19.0829ms p99=35.0563ms max=68.6098ms status=map[200:5832] 
+url    batch=100 c=16  req/s=403 items_per_s=40274 p50=36.7629ms p99=70.3631ms max=115.9354ms status=map[200:6053] 
+url    batch=100 c=32  req/s=415 items_per_s=41539 p50=72.0194ms p99=140.1668ms max=194.9437ms status=map[200:6255] 
+url    batch=20  c=32  req/s=1625 items_per_s=32500 p50=18.7382ms p99=39.2141ms max=72.1323ms status=map[200:24401] 
+phone  batch=100 c=16  req/s=1261 items_per_s=126077 p50=11.7059ms p99=24.4732ms max=53.5572ms status=map[200:18920] 
+-- URL đắt nhất (batch 100 x URL dài ~1,8 KB / 12-20 tầng / ~1.000 tầng ultra / homoglyph), c=16, 15 s
+shape=long=1     items_per_s=23058 p50=35.257ms p99=69.2617ms status=map[200:3468] 
+shape=deep=1     items_per_s=29260 p50=53.093ms p99=73.3009ms status=map[200:4401] 
+shape=ultra=1    items_per_s=14349 p50=78.6387ms p99=153.3947ms status=map[200:2156] 
+shape=homoglyph=1 items_per_s=206944 p50=6.7577ms p99=15.9543ms status=map[200:31053] 
+shape=short=1    items_per_s=223143 p50=6.4636ms p99=14.2551ms status=map[200:33479] 
+
+
+=== (d) check ở B,C (2 x 1.500 rps) trong lúc ghi lô 1.000 URL vào /v1/ai/verdicts ở A: 0-60 s nền, 60-120 s có ghi, 120-180 s sau (00:05:44) ===
+-- mẫu mỗi 5 s (pool_in_use theo server, pg_active|lock_wait|tổng kết nối); ghi vào A từ giây 60 tới 120
+00:05:44 pool_in_use A=1 B=0 pg_active=1|0|43
+00:05:50 pool_in_use A=1 B=0 pg_active=1|0|43
+00:05:55 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:01 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:07 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:12 pool_in_use A=1 B=0 pg_active=2|0|43
+00:06:18 pool_in_use A=1 B=0 pg_active=2|0|43
+00:06:23 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:29 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:34 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:40 pool_in_use A=1 B=0 pg_active=1|0|43
+00:06:46 pool_in_use A=9 B=0 pg_active=7|5|46
+00:06:51 pool_in_use A=6 B=0 pg_active=8|6|46
+00:06:57 pool_in_use A=5 B=1 pg_active=6|2|46
+00:07:03 pool_in_use A=8 B=1 pg_active=6|6|46
+00:07:09 pool_in_use A=6 B=8 pg_active=36|0|47
+00:07:16 pool_in_use A=3 B=16 pg_active=36|0|46
+00:07:22 pool_in_use A=3 B=3 pg_active=9|5|45
+00:07:28 pool_in_use A=8 B=0 pg_active=10|5|45
+00:07:34 pool_in_use A=9 B=0 pg_active=10|4|44
+00:07:40 pool_in_use A=9 B=2 pg_active=8|5|44
+00:07:46 pool_in_use A=5 B=1 pg_active=1|0|44
+00:07:51 pool_in_use A=1 B=1 pg_active=1|0|44
+00:07:57 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:03 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:08 pool_in_use A=1 B=0 pg_active=2|0|44
+00:08:14 pool_in_use A=1 B=1 pg_active=1|0|44
+00:08:20 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:25 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:31 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:37 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:42 pool_in_use A=1 B=0 pg_active=2|0|44
+00:08:48 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:53 pool_in_use A=1 B=0 pg_active=1|0|44
+00:08:59 pool_in_use A=1 B=0 pg_active=1|0|44
+00:09:05 pool_in_use A=1 B=0 pg_active=1|0|44
+-- check @B
+window 0s-20s n=30000 rps=1500 p50=523.7µs p99=2.6118ms max=14.6149ms non200=0
+window 20s-40s n=30000 rps=1500 p50=523.9µs p99=2.6449ms max=26.0947ms non200=0
+window 40s-1m0s n=30000 rps=1500 p50=524.4µs p99=2.628ms max=35.6203ms non200=0
+window 1m0s-1m20s n=30000 rps=1500 p50=1.0498ms p99=4.8006ms max=27.327ms non200=0
+window 1m20s-1m40s n=29999 rps=1500 p50=1.5647ms p99=313.8807ms max=3.0022711s non200=2
+window 1m40s-2m0s n=30001 rps=1500 p50=1.1209ms p99=7.4768ms max=33.2319ms non200=0
+window 2m0s-2m20s n=29999 rps=1500 p50=1.0276ms p99=3.7064ms max=35.6683ms non200=0
+window 2m20s-2m40s n=30001 rps=1500 p50=552.9µs p99=3.199ms max=26.1523ms non200=0
+window 2m40s-3m0s n=30000 rps=1500 p50=531µs p99=3.0342ms max=9.4235ms non200=0
+requests=270022 elapsed=3m0.026s rps=1500 concurrency=24 hit_ratio=0.10 mode=single kind=mixed
+latency p50=1.0296ms p95=3.0458ms p99=7.6853ms max=3.0022711s
+status=map[200:270020 500:2] blacklisted_responses=27425
+seed=1795367145119475200 dist=uniform
+-- check @C
+window 0s-20s n=30000 rps=1500 p50=526.2µs p99=2.6113ms max=14.934ms non200=0
+window 20s-40s n=30000 rps=1500 p50=527µs p99=2.7128ms max=33.4394ms non200=0
+window 40s-1m0s n=30000 rps=1500 p50=527µs p99=2.6339ms max=38.9042ms non200=0
+window 1m0s-1m20s n=30000 rps=1500 p50=1.0524ms p99=5.01ms max=38.5046ms non200=0
+window 1m20s-1m40s n=30000 rps=1500 p50=1.566ms p99=336.4589ms max=2.9761914s non200=0
+window 1m40s-2m0s n=30000 rps=1500 p50=1.2021ms p99=7.473ms max=32.029ms non200=0
+window 2m0s-2m20s n=30000 rps=1500 p50=1.0347ms p99=3.6903ms max=36.7669ms non200=0
+window 2m20s-2m40s n=30000 rps=1500 p50=721.7µs p99=3.205ms max=32.0237ms non200=0
+window 2m40s-3m0s n=30000 rps=1500 p50=540.8µs p99=3.1102ms max=11.0536ms non200=0
+requests=270021 elapsed=3m0.022s rps=1500 concurrency=24 hit_ratio=0.10 mode=single kind=mixed
+latency p50=1.0368ms p95=3.0869ms p99=7.7852ms max=2.9761914s
+status=map[200:270021] blacklisted_responses=27342
+seed=1795367145125742500 dist=uniform
+-- writer @A (lô 1.000 URL)
+requests=42 elapsed=1m1.327s rps=1 concurrency=2 hit_ratio=0.10 mode=ai kind=phone
+items=40000 items_per_s=652 batch=1000
+latency p50=2.1789313s p95=8.3389857s p99=10.0004444s max=10.0004629s
+status=map[0:2 200:40] blacklisted_responses=0
+seed=1795367205091501700 dist=uniform
+error_causes=map[timeout:2]
+ai_entries: 85903 -> 127903
+http://127.0.0.1:8201 vsf_filter_delta_fill_ratio 0.1219778060913086
+http://127.0.0.1:8201 vsf_filter_rebuild_requests_total 0
+http://127.0.0.1:8202 vsf_filter_delta_fill_ratio 0.1219778060913086
+http://127.0.0.1:8202 vsf_filter_rebuild_requests_total 0
+http://127.0.0.1:8203 vsf_filter_delta_fill_ratio 0.1219778060913086
+http://127.0.0.1:8203 vsf_filter_rebuild_requests_total 0
+
+
+=== bảo vệ đầu vào (server A) (00:12:17) ===
+GET url dài 2048 B                       -> 200  (mong đợi 200)
+GET url dài 2049 B                       -> 400  (mong đợi 400)
+GET url 1.000 tầng path (~2 KB)          -> 200  (mong đợi 400 hoặc 200, không 5xx)
+GET query 100 KB                         -> 400  (mong đợi 400)
+GET query 1,5 MB (vượt MaxHeaderBytes)   -> 431  (mong đợi 431)
+POST batch 100 URL 2 KB (~200 KB)        -> 200  (mong đợi 200)
+POST batch 101 mục                       -> 400  (mong đợi 400)
+POST batch body 1,1 MB                   -> 400  (mong đợi 4xx; nay trả 400 thay vì 413)
+POST batch body {} / rỗng / không phải JSON -> 400 / 400 / 400  (mong đợi 400)
+POST ai/verdicts 1.001 mục (trần 1.000)  -> 400  (mong đợi 4xx)
+POST ai/verdicts body 9 MB (trần 8 MiB)  -> 413  (mong đợi 413)
+POST ai/verdicts bằng key chỉ scope check -> 403  (mong đợi 403)
+check bằng key sai / thiếu key           -> 401 / 401  (mong đợi 401)
+
+=== rate limit & quota theo key (key mới: rps_limit=100, quota 20000/ngày; sửa trực tiếp trong DB trước lần dùng đầu) (00:12:19) ===
+-- 32 kết nối chạy hết tốc độ trong 6 s vào A (mong đợi ~100 rps trả 200, phần còn lại 429, KHÔNG có 5xx)
+requests=73698 elapsed=6.001s rps=12281 concurrency=32 hit_ratio=0.10 mode=single kind=url
+latency p50=2.1499ms p95=4.5296ms p99=6.6989ms max=38.1445ms
+status=map[200:699 429:72999] blacklisted_responses=79
+-- cùng key vào B và C cùng lúc (giới hạn dùng chung qua Redis: tổng vẫn ~100 rps)
+B status=map[200:310 429:30589] blacklisted_responses=0
+C status=map[200:306 429:30465] blacklisted_responses=0
+-- batch 100 mục với rps_limit=100 (burst=100): lô đầu qua, rồi chờ nạp lại
+items=500 items_per_s=100 batch=100
+status=map[200:5 429:11385] blacklisted_responses=0
+-- vượt quota ngày (20000): Retry-After phải là 3600
+HTTP/1.1 429 Too Many Requests
+Retry-After: 3600
+
+=== flood key sai (32 kết nối, 6 s, mỗi request một key lạ có prefix khác nhau) (00:13:23) ===
+requests=69177 elapsed=6.004s rps=11522 concurrency=32 hit_ratio=0.10 mode=single kind=url
+latency p50=2.2099ms p95=5.1714ms p99=7.3091ms max=18.274ms
+status=map[401:79 429:69098] blacklisted_responses=0
+-- sau flood, key thật vẫn dùng được: 200
+
+=== Phụ lục: lần chạy đầu, Redis (mem_limit 128 MB, không maxmemory) bị OOM-kill giữa lúc chạy (c) ===
+docker inspect vsfmulti-redis-1: oom=true exit=137 (container Exited sau ~16 phút tải); sau đó server fail-open với Redis:
+-- (b) khi Redis đang gần đầy 128 MB: p99 tăng từ ~6 ms lên ~42 ms ở cùng tải 3 x 2.000 rps
+   latency p50=1.055ms p95=25.2318ms p99=42.7104ms max=81.56ms
+   latency p50=1.0556ms p95=25.3315ms p99=42.6338ms max=89.7036ms
+   latency p50=1.0529ms p95=24.9359ms p99=42.6115ms max=93.3342ms
+-- (d) check ở B,C khi Redis đã chết + ghi AI (writer p99 9,7 s, 1 timeout):
+   latency p50=524µs p95=1.6083ms p99=3.9089ms max=3.0302288s
+   status=map[200:270019 500:4] blacklisted_responses=27245
+   latency p50=524.7µs p95=1.6302ms p99=3.9561ms max=2.8082614s
+   status=map[200:270024] blacklisted_responses=27437
+-- rate limit khi Redis chết: key rps_limit=100 vẫn nhận ~13.500 rps, 0 lần 429 (fail-open, apikey.go:310):
+   requests=81379 elapsed=6.001s rps=13561 concurrency=32 hit_ratio=0.10 mode=single kind=url
+   status=map[200:81379] blacklisted_responses=8393
+   C status=map[200:39046] blacklisted_responses=0
+   B status=map[200:39696] blacklisted_responses=0
+   items=323200 items_per_s=64578 batch=100
+   status=map[200:3232] blacklisted_responses=0
+-- vsf_cache_errors_total=79107, vsf_ratelimit_backend_errors_total=378605 trên server B sau sự cố

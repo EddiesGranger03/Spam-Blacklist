@@ -16,9 +16,11 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"vsf/internal/cache"
+	"vsf/internal/lookalike"
 	"vsf/internal/metrics"
 	"vsf/internal/model"
 	"vsf/internal/normalize"
+	"vsf/internal/urlrisk"
 )
 
 type EntryFinder interface {
@@ -58,6 +60,29 @@ type Result struct {
 	// Whitelisted: có entry WHITELIST khớp; khi đó Blacklisted luôn false và Match trỏ tới entry WHITELIST.
 	Whitelisted bool   `json:"whitelisted"`
 	Match       *Match `json:"match,omitempty"`
+	// LookalikeOf (chỉ type url): domain được bảo vệ mà host của URL nhìn giống, vd "gmail.com" cho "gmаil.com"
+	// (chữ "а" Cyrillic). Chỉ là TÍN HIỆU để frontend cảnh báo, không đổi Blacklisted/Whitelisted. Rỗng khi
+	// LookalikeReason là "mixed_script" (label trộn script nhưng không giống domain bảo vệ nào).
+	LookalikeOf string `json:"lookalike_of,omitempty"`
+	// LookalikeReason: confusable | combo | subdomain | mixed_script (xem package lookalike). Rỗng = không có tín hiệu.
+	LookalikeReason string `json:"lookalike_reason,omitempty"`
+	// Risk (chỉ type url, khi URL_RISK_ENABLED): đánh giá sơ loại của một URL KHÔNG khớp entry nào mà chuỗi có dấu hiệu
+	// đáng ngờ (package urlrisk). Chỉ là CẢNH BÁO: không đổi Blacklisted/Whitelisted. nil = không có dấu hiệu (không
+	// có nghĩa là an toàn) hoặc tính năng đang tắt.
+	Risk *Risk `json:"risk,omitempty"`
+}
+
+// Risk là cảnh báo sơ loại của một URL.
+type Risk struct {
+	Level   string   `json:"level"` // "dangerous" hoặc "suspicious"
+	Score   float64  `json:"score"`
+	Reasons []string `json:"reasons"`
+}
+
+// ReviewSink nhận URL chưa có trong DB để chuyển cho bộ phận AI (package urlreview). Offer chạy trên đường check nên
+// KHÔNG ĐƯỢC chặn hay làm I/O: chỉ đẩy vào hàng đợi có giới hạn.
+type ReviewSink interface {
+	Offer(normalized string, a urlrisk.Assessment)
 }
 
 type Item struct {
@@ -83,6 +108,11 @@ type Checker struct {
 	finder EntryFinder
 	epoch  Epocher
 	sf     singleflight.Group
+	look   *lookalike.Detector
+	risk   *urlrisk.Analyzer
+	review ReviewSink
+
+	batchSlots chan struct{} // semaphore toàn cục của CheckBatch (U6); nil = không giới hạn
 }
 
 // New tạo Checker với vùng mặc định, bộ lọc Bloom, cache, nguồn tra cứu DB và epoch.
@@ -109,6 +139,40 @@ type cached struct {
 	// một entry đã hết hạn (M7). Khóa cache chỉ đổi theo epoch (khi có thay đổi dữ liệu), còn hết hạn theo
 	// thời gian thì không tạo thay đổi nào nên trước đây sai lệch kéo dài tới CACHE_TTL.
 	Exp *time.Time `json:"x,omitempty"`
+}
+
+// SetLookalike bật tín hiệu domain nhìn giống (LookalikeOf/LookalikeReason) cho các check type url.
+// nil = tắt. Gọi trước khi phục vụ request (trường không được bảo vệ bởi khóa).
+func (c *Checker) SetLookalike(d *lookalike.Detector) { c.look = d }
+
+// SetRisk bật sơ loại URL: cảnh báo Result.Risk và (nếu review khác nil) đưa URL cho bộ phận AI. a = nil = tắt.
+// Gọi trước khi phục vụ request.
+func (c *Checker) SetRisk(a *urlrisk.Analyzer, review ReviewSink) { c.risk, c.review = a, review }
+
+// screen sơ loại một URL không khớp entry nào. Chỉ tính trên chuỗi (vài trăm ns đến vài µs), không I/O.
+func (c *Checker) screen(res *Result) {
+	if c.risk == nil || res.Type != string(normalize.TypeURL) {
+		return
+	}
+
+	host, port, path, query := urlrisk.SplitNormalized(res.Normalized)
+	a := c.risk.Assess(urlrisk.Input{Host: host, Port: port, Path: path, Query: query,
+		Userinfo: urlrisk.HasUserinfo(res.Input), HasLook: c.look != nil,
+		Look: lookalike.Finding{Of: res.LookalikeOf, Reason: lookalike.Reason(res.LookalikeReason)}})
+
+	if a.Level != urlrisk.None {
+		res.Risk = &Risk{Level: a.Level.String(), Score: a.Score, Reasons: a.Reasons()}
+
+		if a.Level == urlrisk.Dangerous {
+			metrics.URLRiskDangerous.Inc()
+		} else {
+			metrics.URLRiskSuspicious.Inc()
+		}
+	}
+
+	if c.review != nil {
+		c.review.Offer(res.Normalized, a)
+	}
 }
 
 // ValidRegion: kiểm tra mã vùng có được thư viện số điện thoại hỗ trợ hay không (phân biệt hoa thường: "VN").
@@ -151,6 +215,13 @@ func (c *Checker) CheckRegion(ctx context.Context, typ normalize.Type, raw, regi
 
 	res.Normalized = normalized
 
+	if typ == normalize.TypeURL && c.look != nil {
+		// Tính lại mỗi lần (vài trăm ns, xem package lookalike) thay vì cache: tín hiệu không phụ thuộc dữ liệu
+		// blacklist nên không cần đi qua cache/epoch, và đường Bloom-âm (phổ biến nhất) cũng có tín hiệu.
+		f := c.look.CheckHost(hostOf(normalized))
+		res.LookalikeOf, res.LookalikeReason = f.Of, string(f.Reason)
+	}
+
 	maybe := make([]normalize.Key, 0, len(keys))
 
 	for _, k := range keys {
@@ -162,6 +233,9 @@ func (c *Checker) CheckRegion(ctx context.Context, typ normalize.Type, raw, regi
 	if len(maybe) == 0 {
 		metrics.CheckLayer.WithLabelValues("bloom").Inc()
 		metrics.CheckResult.WithLabelValues("safe").Inc()
+		countLookalike(res)
+		c.screen(&res)
+
 		return res, nil
 	}
 
@@ -192,14 +266,14 @@ func (c *Checker) CheckRegion(ctx context.Context, typ normalize.Type, raw, regi
 			return nil, err
 		}
 
-		m, exp := bestWithExpiry(entries)
+		m, exp := bestWithExpiry(dropBroadenedWhitelist(entries, keys))
 
 		if m == nil && (pending || c.pending()) {
 			// F6: replica có thể chưa có dòng vừa ghi ở pod khác. Hỏi primary (nếu có) để trả lời đúng ngay,
 			// và KHÔNG cache kết quả âm theo epoch cũ (epoch sẽ đổi khi catch-up đọc được thay đổi).
 			if pf, ok := c.finder.(PrimaryFinder); ok {
 				if pe, perr := pf.FindMatchesPrimary(dbctx, keys); perr == nil {
-					m, exp = bestWithExpiry(pe)
+					m, exp = bestWithExpiry(dropBroadenedWhitelist(pe, keys))
 				}
 			}
 
@@ -237,18 +311,68 @@ func (c *Checker) pending() bool {
 }
 
 // finish điền kết quả (blacklisted hoặc safe) và tăng metric tương ứng.
+//
+// URL khớp WHITELIST thì bỏ tín hiệu lookalike: admin đã xác nhận domain đó là thật (vd domain IDN hợp lệ
+// của chính doanh nghiệp), cảnh báo "nhìn giống" khi đó chỉ gây nhiễu cho người dùng.
 func (c *Checker) finish(res Result, m *Match) Result {
 	if m != nil && m.Status == model.StatusWhitelist {
 		res.Whitelisted, res.Match = true, m
+		res.LookalikeOf, res.LookalikeReason = "", ""
 		metrics.CheckResult.WithLabelValues("whitelisted").Inc()
 	} else if m != nil {
 		res.Blacklisted, res.Match = true, m
 		metrics.CheckResult.WithLabelValues("blacklisted").Inc()
 	} else {
 		metrics.CheckResult.WithLabelValues("safe").Inc()
+		c.screen(&res)
 	}
 
+	countLookalike(res)
+
 	return res
+}
+
+// countLookalike tăng vsf_check_lookalike_total{reason} khi kết quả cuối có tín hiệu lookalike.
+func countLookalike(res Result) {
+	if res.LookalikeReason != "" {
+		metrics.CheckLookalike.WithLabelValues(res.LookalikeReason).Inc()
+	}
+}
+
+// hostOf lấy hostname từ giá trị URL đã chuẩn hóa ("host[:port]/path?query", xem normalize.URLParts.Full).
+// IPv6 ("[...]") trả về rỗng: không có khái niệm lookalike cho IP.
+func hostOf(normalized string) string {
+	if strings.HasPrefix(normalized, "[") {
+		return ""
+	}
+
+	if i := strings.IndexAny(normalized, ":/?"); i >= 0 {
+		return normalized[:i]
+	}
+
+	return normalized
+}
+
+// dropBroadenedWhitelist bỏ các entry WHITELIST chỉ khớp qua khóa mở rộng (normalize.Key.Broadened: host bỏ port, path
+// giải mã %2f, exact bỏ query). Khóa mở rộng tồn tại để BLACKLIST không bị lách; cho WHITELIST thắng qua chúng là âm tính
+// giả (whitelist exact "site.com/redirect" sẽ cho qua "site.com/redirect?to=evil.com"). WHITELIST khớp khóa gốc vẫn thắng
+// mọi BLACKLIST như trước. Không cấp phát khi không có entry nào bị bỏ. O(entries x keys), cả hai đều nhỏ (<= ~90 khóa).
+func dropBroadenedWhitelist(entries []model.Entry, keys []normalize.Key) []model.Entry {
+	for i := range entries {
+		if entries[i].Status == model.StatusWhitelist && !normalize.WhitelistEligible(keys, entries[i].MatchType, entries[i].Value) {
+			out := append([]model.Entry(nil), entries[:i]...)
+
+			for _, e := range entries[i+1:] {
+				if e.Status != model.StatusWhitelist || normalize.WhitelistEligible(keys, e.MatchType, e.Value) {
+					out = append(out, e)
+				}
+			}
+
+			return out
+		}
+	}
+
+	return entries
 }
 
 // best chọn entry thắng (xem bestWithExpiry) và chuyển thành Match.
@@ -287,25 +411,87 @@ func bestWithExpiry(entries []model.Entry) (*Match, *time.Time) {
 		Category: top.Category, RiskScore: top.RiskScore, Status: top.Status}, top.ExpiresAt
 }
 
-// CheckBatch kiểm tra nhiều mục song song (tối đa 16 goroutine) và giữ nguyên thứ tự kết quả.
+// CheckBatch kiểm tra nhiều mục song song (tối đa batchPerRequest goroutine mỗi request, và tối đa
+// SetBatchConcurrency goroutine cho MỌI request batch cùng lúc) và giữ nguyên thứ tự kết quả (mỗi goroutine ghi đúng
+// ô out[i] của nó).
+//
+// U6 (docs/SCALE_TEST.md 6.6): trước đây chỉ có trần 16 mỗi request, nên N request batch đồng thời mở 16·N goroutine
+// tranh CPU/DB và chỉ làm p99 tăng (35 -> 140 ms khi c=8 -> 32) mà không thêm thông lượng. Semaphore toàn cục giữ
+// số mục đang chạy ở mức CPU phục vụ được; phần dư xếp hàng. Request bị hủy khi đang chờ thì các mục chưa chạy trả
+// "request canceled" thay vì chờ tiếp.
 func (c *Checker) CheckBatch(ctx context.Context, items []Item) []BatchResult {
 	out := make([]BatchResult, len(items))
-	sem := make(chan struct{}, 16)
+	sem := make(chan struct{}, batchPerRequest)
 	var wg sync.WaitGroup
 
 	for i, it := range items {
-		wg.Add(1)
 		sem <- struct{}{}
+
+		if !c.acquireBatchSlot(ctx) {
+			<-sem
+			out[i] = BatchResult{Result: Result{Type: it.Type, Input: it.Value}, Error: "request canceled"}
+
+			continue
+		}
+
+		wg.Add(1)
 
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
+			defer c.releaseBatchSlot()
 			out[i] = c.checkItem(ctx, it)
 		}()
 	}
 
 	wg.Wait()
 	return out
+}
+
+// batchPerRequest là số mục tối đa một request batch chạy song song (trần cũ, giữ nguyên).
+const batchPerRequest = 16
+
+// SetBatchConcurrency đặt trần TOÀN CỤC số mục batch chạy đồng thời (mọi request cộng lại). n <= 0 = không giới hạn
+// toàn cục (chỉ còn trần batchPerRequest mỗi request). Gọi trước khi phục vụ request.
+func (c *Checker) SetBatchConcurrency(n int) {
+	if n <= 0 {
+		c.batchSlots = nil
+		return
+	}
+
+	c.batchSlots = make(chan struct{}, n)
+}
+
+// acquireBatchSlot lấy một chỗ trong semaphore toàn cục; false nếu ctx bị hủy trong lúc chờ.
+func (c *Checker) acquireBatchSlot(ctx context.Context) bool {
+	if c.batchSlots == nil {
+		return true
+	}
+
+	select {
+	case c.batchSlots <- struct{}{}:
+		metrics.CheckBatchInFlight.Inc()
+		return true
+	default:
+	}
+
+	metrics.CheckBatchQueued.Inc()
+
+	select {
+	case c.batchSlots <- struct{}{}:
+		metrics.CheckBatchInFlight.Inc()
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// releaseBatchSlot trả chỗ đã lấy bằng acquireBatchSlot.
+func (c *Checker) releaseBatchSlot() {
+	if c.batchSlots != nil {
+		metrics.CheckBatchInFlight.Dec()
+		<-c.batchSlots
+	}
 }
 
 // checkItem xử lý đúng một mục của batch và không bao giờ để panic thoát ra ngoài.

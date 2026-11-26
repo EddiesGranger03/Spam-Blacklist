@@ -14,6 +14,25 @@ var (
 	CheckResult = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "vsf_check_result_total", Help: "Check results."}, []string{"result"})
 
+	urlRisk = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_url_risk_total",
+		Help: "Unlisted URL checks that carried a pre-screening warning, by level (signal only, not a block)."},
+		[]string{"level"})
+	// Resolved once: they are incremented on the check path.
+	URLRiskDangerous  = urlRisk.WithLabelValues("dangerous")
+	URLRiskSuspicious = urlRisk.WithLabelValues("suspicious")
+
+	URLReview = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_url_review_total",
+		Help: "AI review queue events: dropped_full (buffer full), known (already listed), queued (written or counted), " +
+			"error (write failed), pulled (handed to the AI), done (answered)."},
+		[]string{"result"})
+
+	CheckLookalike = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_check_lookalike_total",
+		Help: "URL checks whose host looks like a protected domain (signal only, not a block), by reason."},
+		[]string{"reason"})
+
 	BloomFalsePositive = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "vsf_bloom_false_positive_total", Help: "Bloom said maybe but DB had no match."})
 
@@ -27,6 +46,25 @@ var (
 
 	APIKeyRequests = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "vsf_apikey_requests_total", Help: "Requests per API key and status."}, []string{"key_id", "status"})
+
+	// Kafka (package aibus).
+	RequestLogEvents = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_request_log_events_total",
+		Help: "Check request log events on this pod: dropped_buffer (in-memory buffer full), spooled (Kafka did not take it: " +
+			"kept on disk), replayed (sent from disk), dropped_kafka (Kafka did not take it and the disk spool is off or full), " +
+			"seal_error, produced (accepted by Kafka)."}, []string{"result"})
+	RequestLogRows = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_request_log_rows_total",
+		Help: "Rows of topic check.requests handled by this pod's writer: written (copied to Postgres), bad (undecodable, skipped), " +
+			"db_error (batch retried)."}, []string{"result"})
+	KafkaAI = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_kafka_ai_total",
+		Help: "AI traffic over Kafka: review_sent, review_known (already sent within URL_REVIEW_TTL), review_error, " +
+			"verdict_received, verdict_bad_message, verdict_bad_token, verdict_key_unusable, result_sent."}, []string{"event"})
+
+	AIVerdicts = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_ai_verdicts_total",
+		Help: "Items of POST /v1/ai/verdicts by outcome (created, updated, skipped, invalid, error)."}, []string{"result"})
 
 	QuotaBackendErrors = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "vsf_quota_backend_errors_total", Help: "Redis errors while checking quota (request allowed)."})
@@ -56,6 +94,22 @@ var (
 	CheckPanics = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "vsf_check_panics_total",
 		Help: "Panics recovered while checking one batch item. Each one is a bug to investigate; should stay 0."})
+
+	// U6: semaphore toàn cục của CheckBatch.
+	CheckBatchInFlight = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "vsf_check_batch_inflight", Help: "Batch items being checked right now, all requests together (capped by CHECK_BATCH_WORKERS)."})
+
+	CheckBatchQueued = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "vsf_check_batch_queued_total", Help: "Batch items that had to wait for a free global CHECK_BATCH_WORKERS slot."})
+
+	// U5: đơn vị rate limit/quota đã tính theo chi phí (1 cho SĐT/URL ngắn, nhiều hơn cho URL sâu/nhiều label).
+	APICostUnits = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_api_cost_units_total",
+		Help: "Rate-limit units charged, by endpoint; compare with vsf_api_items_total to see the extra cost of deep URLs."},
+		[]string{"endpoint"})
+
+	APIItems = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "vsf_api_items_total", Help: "Items received by the check/AI APIs, by endpoint."}, []string{"endpoint"})
 
 	// Redis Pub/Sub đồng bộ filter giữa các pod (package changefeed).
 	SyncPublished = promauto.NewCounterVec(prometheus.CounterOpts{

@@ -26,9 +26,10 @@ type Store struct {
 	write *pgxpool.Pool
 	read  *pgxpool.Pool
 
-	auditKey []byte
-	sealer   *seal.Sealer
-	keyCheck KeyCheck
+	auditKey    []byte
+	auditShards int // số chuỗi audit song song (auditchain.go); <=1 = một chuỗi như cũ
+	sealer      *seal.Sealer
+	keyCheck    KeyCheck
 
 	notifier ChangeNotifier // tín hiệu sau commit (Redis Pub/Sub); nil = không publish
 }
@@ -55,6 +56,38 @@ func New(ctx context.Context, writeDSN, readDSN string, maxConns int) (*Store, e
 	return s, nil
 }
 
+// WithOwnPool trả một Store dùng chung MỌI thiết lập của s (sealer, khóa audit, notifier Pub/Sub, kết quả kiểm tra
+// khóa) nhưng đọc/ghi qua một pool RIÊNG tới primary với tối đa maxConns kết nối (U3, docs/SCALE_TEST.md 6.6).
+//
+// Dùng cho đường ghi nền/hàng loạt (POST /v1/ai/verdicts): mọi lần ghi vẫn đi qua đúng các hàm của Store (change_log,
+// audit chain, Pub/Sub), chỉ khác pool, nên ghi AI không bao giờ giữ kết nối mà đường check cần. Cả đọc trạng thái
+// trước khi ghi (AIKeyStates) cũng ở primary để quyết định dựa trên dữ liệu mới nhất. Gọi SAU SetSealer/SetAuditKey/
+// SetChangeNotifier/Migrate (Store trả về là bản sao các trường lúc gọi). Close() của Store trả về chỉ đóng pool riêng.
+func (s *Store) WithOwnPool(ctx context.Context, maxConns int) (*Store, error) {
+	if maxConns <= 0 || maxConns > 1000 {
+		return nil, fmt.Errorf("số kết nối của pool riêng phải trong 1..1000, nhận %d", maxConns)
+	}
+
+	cfg := s.write.Config()        // bản sao: sửa không ảnh hưởng pool gốc
+	cfg.MaxConns = int32(maxConns) // #nosec G115 -- maxConns đã được giới hạn 1..1000 ở trên
+	cfg.MinConns = 0
+
+	p, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := p.Ping(ctx); err != nil {
+		p.Close()
+		return nil, err
+	}
+
+	cp := *s
+	cp.write, cp.read = p, p
+
+	return &cp, nil
+}
+
 // openPool mở một pool kết nối pgx với số kết nối tối đa đã cho.
 func openPool(ctx context.Context, dsn string, maxConns int) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
@@ -67,7 +100,7 @@ func openPool(ctx context.Context, dsn string, maxConns int) (*pgxpool.Pool, err
 	}
 
 	if maxConns > 0 {
-		cfg.MaxConns = int32(maxConns)  // #nosec G115 -- maxConns đã được giới hạn 1..1000 ở trên
+		cfg.MaxConns = int32(maxConns) // #nosec G115 -- maxConns đã được giới hạn 1..1000 ở trên
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)

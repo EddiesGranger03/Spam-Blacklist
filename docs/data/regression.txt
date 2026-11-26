@@ -1,0 +1,29 @@
+# Hồi quy end-to-end — 2026-11-23 (máy Windows, Docker Desktop, bench chạy chung máy với server)
+Log chi tiết từng kịch bản: .claude/test-logs-archive/reg-*.out và các file multi-/redis-freeze-/replica-lag-/scale-/ai-sim-e2e-2026112*.
+
+| # | Kịch bản | Kết quả | Số chính (so với docs/SCALE_TEST.md) |
+|---|---|---|---|
+| 1 | multi-test.sh (propagation/rolling/kill leader) | PASS 20/20 | 100 vòng x 2 node 0 sai; rolling 338/321/314 probe 0 sai 0 lỗi; leader mới sau 273 ms (trước 250 ms). Lan truyền p99: create 24,3 / flip 9,7 / sửa số 12,5 ms (trước 9,6 / 6,9 / 10,2; create gồm HTTP ghi) |
+| 2 | redis-freeze (60 s) | PASS | check 0 lỗi (toàn bộ HTTP 200) và p99 4–14 ms trong cửa sổ treo (trước 3–5); rps 12k -> 5–9k lúc treo; ghi entry 0 lỗi, p99 109 ms (trước 107); resubscribe sau 4 ms. Rate limit lúc treo (key rps_limit=100, 1 server, 6 s/cửa sổ): Redis OK 698x200; Redis treo 693x200 và 621x200 (còn lại 429) -> trần cục bộ giữ đúng, KHÔNG mở toang (kiểm bằng lệnh tay, không có trong script) |
+| 3 | replica-lag DELAYS="0s 2s" | PASS | 0/60 âm tính giả ở cả 2 mức (trước 0/45); flip p50 570 ms (0 s) / 2,26 s (2 s), trước 614 ms / 2,28 s; add p99 186–200 ms (trước 8–19 ms: nhiễu máy) |
+| 4 | scale-test chaos SCALE_ROWS=2M | PASS có 2 điều kiện (xem lỗi) | corrupt 3 kiểu, leader lock failover, Redis down/recover (ghi 5/5 OK, hội tụ <1 s, resub 1,96 s), safety poll, save-failure, corrupt+live leader: PASS. 2 test FAIL ở 2M được tái chạy: TestChaosLeaderKilledMidSnapshotWrite PASS ở 5M dòng; TestChaosCorruptNewestFallsBackToOlder PASS ở lần chạy lại (1 trong 2 lần FAIL) |
+| 5 | ai-sim-e2e.sh | PASS | blocked=93, clean=74 (0 chặn nhầm), lookalike=20/20, /admin/ai 113 đã thêm + 10 nghi ngờ khớp file kết quả, replay idempotent 197 skipped, key lạ 401 (đúng như lần trước) |
+| 6a | url-load sustain 6.000 rps (200 s và 180 s) | PASS về đúng/lỗi; p99 KHÔNG đạt mốc cũ | 0 lỗi / 1,08M request mỗi lượt, 6.000 rps giữ ổn. p50 6–11 ms, p99 35–78 ms (mốc 6.2: p50 1,05 ms, p99 6,4 ms; sau U1–U7: p99 13–18 ms). Đo riêng 1 server 1.500 rps cùng stack: p99 4,0–4,6 ms (hit=0 và hit=0,1) -> đường check không thoái lui; số cao do 3 server + 6 bench + PG tranh CPU trên laptop (RAM trống ~1,2 GB), CHƯA tách riêng nguyên nhân |
+| 6b | url-load ai (check 2x1.500 rps, ghi lô 1.000) | 0 lỗi/500: PASS; p99<10 ms: KHÔNG ĐẠT | lần 1: p99 nền 19–31 ms, lúc ghi 42–58 ms (một cửa sổ 182 ms); lần 2: nền 16–27 ms, lúc ghi 37–42 ms, 59 ms sau khi ghi xong. 0 non200 trên ~540k request; ghi AI 1.117–1.180 mục/s (trước 1.132). Lúc ghi p99 ≈ 1,5–2x nền cùng lượt; mốc cũ 5–8 ms đo ở máy ít tranh CPU |
+| 6c | url-load limits | PASS | 13/13 mã đúng (2048=200, 2049=400, 431, 413, 403, 401, 1.001 mục=400); rate limit 100 rps: 643x200 / 6 s, B+C cùng key 323+284 (dùng chung), batch 5x200; quota Retry-After 3600; flood key lạ 79x401 + 15.676x429, key thật vẫn 200 |
+| 7 | UI admin (Playwright, server tự dựng :8201, tài khoản admin@example.com của start.bat) | PASS | đăng nhập; thêm URL có path: gợi ý match_type hiện, lưu prefix; check homoglyph Cyrillic: "NGHI GIẢ MẠO DOMAIN … mixed_script" + chuẩn hóa xn--; /admin/ai: 2 thông báo ("AI đã thêm", "AI đề xuất khác (entry của admin)") + 3 nút Xác nhận/Gỡ/Chuyển WHITELIST, bấm Chuyển WHITELIST hoạt động (entry #3 -> WHITELIST); trang API keys có checkbox scope check/ai_write + "Lưu quyền"; sửa số điện thoại + đổi WHITELIST: số cũ hết bị chặn, entries hiện +84987654321 WHITELIST |
+| 8 | gosec (CI) + govulncheck | PASS | gosec 0 issue (70 file, 20.137 dòng, 76 nosec); govulncheck: No vulnerabilities found |
+
+## Lỗi/điểm cần lưu ý (không sửa logic lõi)
+1. internal/scaletest/chaos_test.go:274 — TestChaosLeaderKilledMidSnapshotWrite FAIL khi SCALE_ROWS=2000000: killReader chỉ kích hoạt sau SnapshotChunkSize+1024 (4 MiB, internal/store/filtersnap.go:95) mà filter 2M dòng nhỏ hơn 4 MiB nên không bao giờ kill, Save thành công. Lỗi của kịch bản test ở quy mô nhỏ, không phải sản phẩm. Tái hiện: SCALE_ROWS=2000000 scripts/scale-test.sh chaos. PASS ở 5M. Gợi ý: ghi chú SCALE_ROWS >= ~5M trong scripts/scale-test.sh hoặc để test t.Skip khi filter < chunk.
+2. internal/scaletest/chaos_test.go:875 (tableReads, env_test.go:392) — TestChaosCorruptNewestFallsBackToOlder flaky: lần 1 báo "44 queries, 663k–701k rows" dù pod ready sau 76–86 ms (không thể đọc ngần ấy dòng); lần chạy lại: 0 rows, PASS. Nghi thống kê pg_stat_user_tables của lượt build leader ngay trước đó chưa flush kịp trước mốc s0 (sleep 1,6 s). Chưa chứng minh; test 2/3 lần FAIL ở 2M.
+3. Độ trễ p99 sustain/ai cao hơn mốc U1–U7 khi chạy 3 server + bench cùng máy (xem 6a/6b). Cần chạy lại trên máy nhàn rỗi hoặc tách bench để kết luận mốc <10 ms lúc AI ghi lô 1.000.
+4. Script không tự kiểm rate limit lúc Redis treo (risktest không có); kiểm bằng tay như ở mục 2. Đề xuất thêm vào risktest redis.
+5. Script ghi log thẳng vào docs/data (multi-test, scale-test, ai-sim-e2e); đã chuyển sang .claude/test-logs-archive/.
+
+## Chưa kiểm chứng
+- scale-test chaos ở 10M dòng mặc định; multi-test với REPLICA=1 chạy rolling; replica-lag mức 500ms/1s/5s.
+- Dev server thật qua start.bat (dùng DB dev của người dùng) — cố ý không chạm; UI chạy trên stack tự dựng, DB tạm.
+
+## Dọn dẹp
+Đã xóa mọi container/volume vsfmulti, vsfaisim, vsfscale, binary .multi-bin; deploy-postgres-1/deploy-redis-1 (dev) giữ nguyên, không đụng.

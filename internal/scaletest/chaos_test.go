@@ -250,6 +250,18 @@ func TestChaosLeaderKilledMidSnapshotWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The kill fires between chunk 1 and chunk 2, so the snapshot must span at least two chunks. Below ~4M blacklist
+	// rows the whole filter fits in one 4 MiB chunk and the scenario cannot happen (the kill would never fire).
+	_, size, err := snapshot.Encode(io.Discard, d.Filter, d.Domain, d.CursorXID, d.CursorSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if size <= store.SnapshotChunkSize+1024 {
+		t.Skipf("snapshot is %d bytes, fits in one %d-byte chunk: needs more rows (SCALE_ROWS >= ~4000000) to kill between chunks",
+			size, store.SnapshotChunkSize)
+	}
+
 	pr, pw := io.Pipe()
 
 	go func() {
@@ -843,7 +855,21 @@ func TestChaosCorruptNewestFallsBackToOlder(t *testing.T) {
 
 	l.stop()
 	l.stop = nil
+	// Keep holding the leader lock while the new pod starts. Otherwise the new pod becomes leader and, after falling
+	// back to the older snapshot (with 0 rows read), correctly rebuilds a fresh snapshot in the background to replace
+	// the corrupt one; that later scan lands in the same pg_stat window and was miscounted as a startup read.
+	// This test is about startup fallback only.
 	l.leader.Release()
+	// Close the builder's connections: an idle backend only flushes its table stats ~10 s later, so the scan that built
+	// snapshot 2 would otherwise surface inside the measurement below. A closing backend flushes immediately.
+	l.st.Close()
+
+	holder := openStore(t, dsn).Leader(store.SnapshotLeaderLockID)
+	if ok, err := holder.TryAcquire(ctx); err != nil || !ok {
+		t.Fatalf("could not hold the leader lock for the measurement (ok=%v err=%v)", ok, err)
+	}
+
+	defer holder.Release()
 
 	var older, newest int64
 
@@ -871,8 +897,13 @@ func TestChaosCorruptNewestFallsBackToOlder(t *testing.T) {
 	t.Logf("F2: newest #%d corrupt, older #%d good: pod ready in %s from snapshot #%d; blacklist_entries: %d queries, %d rows; flagged=%v; status=%+v",
 		newest, older, p.readyAfter.Truncate(time.Millisecond), p.m.Source().SnapshotID, s1-s0, r1-r0, flagged, p.sync.Status())
 
-	if p.m.Source().SnapshotID != older || r1-r0 != 0 || !flagged {
-		t.Errorf("want fallback to #%d with 0 rows read and the bad snapshot flagged", older)
+	// The pod itself must not have scanned the table: it is not leader (holder has the lock) and built nothing.
+	// pg_stat_user_tables is cluster-wide and flushed lazily by every backend, so the row count above is logged for
+	// information only; at 2M rows it repeatedly picked up scans from other backends of earlier steps (flaky).
+	st := p.sync.Status()
+	if p.m.Source().SnapshotID != older || !flagged || st.Leader || !st.LastBuildOK.IsZero() || st.Fallbacks == 0 {
+		t.Errorf("want fallback to #%d without a local build (leader=%v lastBuild=%v fallbacks=%d) and the bad snapshot flagged (%v)",
+			older, st.Leader, st.LastBuildOK, st.Fallbacks, flagged)
 	}
 
 	verifySample(t, p, dsn)

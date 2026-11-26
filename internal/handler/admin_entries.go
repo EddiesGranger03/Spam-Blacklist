@@ -49,6 +49,36 @@ type entryForm struct {
 	Note      string
 	ExpiresAt string
 	Error     string
+	Notice    string // gợi ý (không phải lỗi), ví dụ match_type đề xuất cho URL có path
+}
+
+// suggestURLMatchType đề xuất match_type cho một entry URL mà admin để "mặc định" (domain). Mặc định chỉ đúng khi giá trị
+// là một host; giá trị có path mà để domain thì NormalizeEntry từ chối, còn lặng lẽ cắt path đi sẽ chặn cả domain sạch
+// (goodsite.com/uploads/evil.exe -> chặn toàn bộ goodsite.com). Vì vậy:
+//   - có query -> exact (prefix không nhận query);
+//   - có path  -> prefix (chặn path đó và mọi path con, không chặn phần còn lại của domain);
+//   - có port  -> prefix (domain không nhận port; prefix không path = mọi path trên host:port đó).
+//
+// Trả về "" khi mặc định domain đã đúng hoặc giá trị không phải URL hợp lệ (để NormalizeEntry báo lỗi như cũ).
+func suggestURLMatchType(value string) (normalize.MatchType, string) {
+	p, err := normalize.ParseURL(value)
+	if err != nil {
+		return "", ""
+	}
+
+	switch {
+	case p.Query != "":
+		return normalize.MatchExact, "Giá trị có query nên đã chọn exact (chỉ khớp đúng URL này, sau khi bỏ tham số theo dõi và sắp xếp query). " +
+			"Muốn chặn cả path này với mọi query: bỏ phần ?... và chọn exact (không query) hoặc prefix. Kiểm tra rồi bấm Lưu."
+	case p.Path != "":
+		return normalize.MatchPrefix, "Giá trị có path nên đã chọn prefix: chặn " + p.Host() + p.Path + " và mọi path con, " +
+			"KHÔNG chặn phần còn lại của " + p.Hostname + ". Chọn exact nếu chỉ muốn chặn đúng URL này, domain nếu muốn chặn cả tên miền " +
+			"(khi đó bỏ path). Kiểm tra rồi bấm Lưu."
+	case p.Port != "":
+		return normalize.MatchPrefix, "Giá trị có port nên đã chọn prefix (mọi path trên " + p.Host() + "). Kiểm tra rồi bấm Lưu."
+	}
+
+	return "", ""
 }
 
 // listEntries hiển thị danh sách entry theo bộ lọc và trang.
@@ -197,6 +227,17 @@ func (h *Handler) createEntry(w http.ResponseWriter, r *http.Request) {
 		f.Error = userMessage(err)
 		h.renderForm(w, r, f)
 		return
+	}
+
+	// URL để match_type mặc định nhưng có path/query/port: không lưu, mà hiện lại form với match_type đề xuất để admin xác
+	// nhận (không đoán thay admin). Số điện thoại không đi qua nhánh này.
+	if normalize.Type(f.Type) == normalize.TypeURL && f.MatchType == "" {
+		if m, msg := suggestURLMatchType(f.Value); m != "" {
+			f.MatchType, f.Notice = string(m), msg
+			h.renderForm(w, r, f)
+
+			return
+		}
 	}
 
 	key, err := normalize.NormalizeEntry(normalize.Type(f.Type), normalize.MatchType(f.MatchType), f.Value, h.Cfg.DefaultRegion)
@@ -402,7 +443,12 @@ func (h *Handler) checkSubmit(w http.ResponseWriter, r *http.Request) {
 // nhưng vẫn có hạn chót. Nếu dùng r.Context(), client hủy giữa chừng có thể làm COMMIT đã chạy trên Postgres mà
 // handler vẫn nhận "context canceled" và trả 500, dù dữ liệu đã lưu.
 func writeCtx(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(r.Context()), writeTimeout)
+	return detachedWriteCtx(r.Context())
+}
+
+// detachedWriteCtx là writeCtx cho nơi không có *http.Request (consumer Kafka).
+func detachedWriteCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 }
 
 const writeTimeout = 10 * time.Second
@@ -427,7 +473,8 @@ func (h *Handler) annotateWhitelist(ctx context.Context, typ normalize.Type, raw
 	}
 
 	for _, e := range entries {
-		if e.Status != model.StatusWhitelist {
+		// Cùng quy tắc với checker: WHITELIST chỉ tính khi khớp khóa gốc, không qua khóa mở rộng (Key.Broadened).
+		if e.Status != model.StatusWhitelist || !normalize.WhitelistEligible(keys, e.MatchType, e.Value) {
 			continue
 		}
 

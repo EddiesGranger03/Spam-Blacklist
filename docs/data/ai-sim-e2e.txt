@@ -1,0 +1,132 @@
+== build ai-sim
+== up stack (23:17:38)
+ Network vsfaisim_default Creating 
+ Network vsfaisim_default Creating 
+ Volume vsfaisim_pgdata Creating 
+ Volume vsfaisim_pgdata Creating 
+ Volume vsfaisim_pgdata Created 
+ Volume vsfaisim_pgdata Created 
+ Network vsfaisim_default Created 
+ Network vsfaisim_default Created 
+ Container vsfaisim-redis-1 Creating 
+ Container vsfaisim-postgres-1 Creating 
+ Container vsfaisim-redis-1 Created 
+ Container vsfaisim-postgres-1 Created 
+ Container vsfaisim-postgres-1 Starting 
+ Container vsfaisim-redis-1 Starting 
+ Container vsfaisim-postgres-1 Started 
+ Container vsfaisim-redis-1 Started 
+ Image vsf-server:multi Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 532B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 360B done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/golang:1.27-alpine
+#3 DONE 1.2s
+
+#4 [internal] load metadata for gcr.io/distroless/static-debian12:nonroot
+#4 DONE 1.4s
+
+#5 [internal] load .dockerignore
+#5 transferring context: 80B done
+#5 DONE 0.1s
+
+#6 [internal] load build context
+#6 DONE 0.0s
+
+#7 [build 1/6] FROM docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+#7 resolve docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 0.1s done
+#7 DONE 0.1s
+
+#8 [stage-1 1/2] FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+#8 resolve gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab 0.1s done
+#8 DONE 0.1s
+
+#6 [internal] load build context
+#6 transferring context: 11.98MB 0.9s done
+#6 DONE 1.0s
+
+#9 [build 3/6] COPY go.mod go.sum ./
+#9 CACHED
+
+#10 [build 2/6] WORKDIR /src
+#10 CACHED
+
+#11 [build 4/6] RUN go mod download
+#11 CACHED
+
+#12 [build 5/6] COPY . .
+#12 DONE 1.1s
+
+#13 [build 6/6] RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
+#13 DONE 12.9s
+
+#14 [stage-1 2/2] COPY --from=build /out/server /server
+#14 CACHED
+
+#15 exporting to image
+#15 exporting layers done
+#15 exporting manifest sha256:ca6a3227d6f5b1bdcb9b4131cc9fe519a79063ee6feb52e79ea92445bc3a6958 done
+#15 exporting config sha256:f56d5722ac26fb7f6cccd7becee4cbefa74ac699bf69ad59d3500d7617c54b24 done
+#15 exporting attestation manifest sha256:2d95f2bb2c12474e2318c52f6d1a36649a4648f97a6a8da81ef78ad944750623 0.0s done
+#15 exporting manifest list sha256:70afd0dd75bc21059e301ae156de1341f55b1f61b68d782234801b3a01fa3100
+#15 exporting manifest list sha256:70afd0dd75bc21059e301ae156de1341f55b1f61b68d782234801b3a01fa3100 0.0s done
+#15 naming to docker.io/library/vsf-server:multi done
+#15 unpacking to docker.io/library/vsf-server:multi 0.0s done
+#15 DONE 0.2s
+
+#16 resolving provenance for metadata file
+#16 DONE 0.0s
+ Image vsf-server:multi Built 
+ Container vsfaisim-postgres-1 Running 
+ Container vsfaisim-redis-1 Running 
+ Container vsfaisim-server-a-1 Creating 
+ Container vsfaisim-server-a-1 Created 
+ Container vsfaisim-postgres-1 Waiting 
+ Container vsfaisim-postgres-1 Healthy 
+ Container vsfaisim-server-a-1 Starting 
+ Container vsfaisim-server-a-1 Started 
+ Container vsfaisim-redis-1 Running 
+ Container vsfaisim-postgres-1 Running 
+ Container vsfaisim-server-c-1 Creating 
+ Container vsfaisim-server-b-1 Creating 
+ Container vsfaisim-server-c-1 Created 
+ Container vsfaisim-server-b-1 Created 
+ Container vsfaisim-postgres-1 Waiting 
+ Container vsfaisim-postgres-1 Waiting 
+ Container vsfaisim-postgres-1 Healthy 
+ Container vsfaisim-server-b-1 Starting 
+ Container vsfaisim-postgres-1 Healthy 
+ Container vsfaisim-server-c-1 Starting 
+ Container vsfaisim-server-b-1 Started 
+ Container vsfaisim-server-c-1 Started 
+== create key (scopes check+ai_write)
+key created (prefix vsf_evd80ztr...)
+== run ai-sim: 197 URLs -> http://127.0.0.1:8211
+batch 0-49 sent: map[skipped:50]
+batch 50-99 sent: map[created:16 skipped:34]
+batch 100-149 sent: map[created:50]
+batch 150-196 sent: map[created:47]
+total=197 created=113 updated=0 skipped=84 invalid=0 error=0
+verdicts: malware=21 phishing=74 safe=74 scam=18 suspicious=10
+sources: heuristic=197
+elapsed: 0 s
+== verify on other server (http://127.0.0.1:8213) + /admin/ai on http://127.0.0.1:8211
+check on http://127.0.0.1:8213: blocked=93 clean=74 lookalike=20, slowest blocked URL became visible after 6ms
+/admin/ai on http://127.0.0.1:8211: rows=123 added=113 suspicious=10 (results file: created=113 needs_review=10)
+OK: all expectations met
+== replay the same input (must be idempotent)
+batch 0-49 sent: map[skipped:50]
+batch 50-99 sent: map[skipped:50]
+batch 100-149 sent: map[skipped:50]
+batch 150-196 sent: map[skipped:47]
+total=197 created=0 updated=0 skipped=197 invalid=0 error=0
+verdicts: malware=21 phishing=74 safe=74 scam=18 suspicious=10
+sources: heuristic=197
+== a key without ai_write must get 403
+bogus key -> HTTP 401 (ok)
+== PASS (docs/data/ai-sim-e2e-20261122-231737.txt)

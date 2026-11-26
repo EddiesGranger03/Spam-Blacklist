@@ -19,6 +19,7 @@
     {{if .CanEdit}}
     <a href="/admin/import" {{if eq .Active "import"}}class="active"{{end}}>Import/Export</a>
     <a href="/admin/audit" {{if eq .Active "audit"}}class="active"{{end}}>Audit log</a>
+    <a href="/admin/ai" {{if eq .Active "ai"}}class="active"{{end}}>AI{{with .AIOpen}} <span class="tag warn" title="Thông báo AI chưa xử lý">{{.}}</span>{{end}}</a>
     {{end}}
     {{if .IsAdmin}}
     <a href="/admin/users" {{if eq .Active "users"}}class="active"{{end}}>Người dùng</a>

@@ -13,7 +13,9 @@ import (
 // urlPathMigrationVersion đánh dấu trong schema_migrations rằng các entry url đã được chuyển sang dạng path chuẩn
 // do M9 đưa ra, và được mở rộng thêm: dấu gạch ngược, tham số path kiểu ";param" và cách viết IPv4 kiểu cũ.
 // Tên đổi từ 005_url_path_canonical để DB đã chạy phiên bản đầu sẽ chạy lại một lần (idempotent).
-const urlPathMigrationVersion = "007_url_canonical_v3"
+// v4: port có số 0 đầu ("evil.com:0443/x" -> "evil.com/x"), và báo các entry vượt giới hạn tầng mà Candidates bao phủ
+// (normalize.URLEntryWithinLimits). Mọi dòng khác giữ nguyên khóa (normalize.TestEntryKeysUnchangedForStoredData).
+const urlPathMigrationVersion = "008_url_canonical_v4"
 
 const (
 	urlMigrationScanPage   = 5000 // rows read per page while looking for entries that need to change
@@ -32,6 +34,11 @@ type urlPathMigrationResult struct {
 	Merged  int // of those, entries that collided with an existing entry and were merged into it
 	Skipped int // entries whose stored value no longer parses under today's rules; left untouched
 	Merges  []urlMerge
+	// TooDeep: entry tạo trước khi có giới hạn tầng (prefix > normalize.MaxPathDepth segment, domain > normalize.MaxDomainDepth
+	// nhãn trước eTLD+1). Candidates không sinh tầng đó nên chúng không còn khớp URL con (domain sâu vẫn khớp đúng host
+	// của nó). Chúng được giữ nguyên, id ghi vào audit để admin chuyển sang exact hoặc rút ngắn.
+	TooDeep    int
+	TooDeepIDs []int64
 }
 
 type urlRowMove struct {
@@ -78,7 +85,7 @@ func (s *Store) runURLPathMigration(ctx context.Context) error {
 
 	if err := s.writeAudit(ctx, tx, model.Actor{Email: "migration"}, "migrate.url_path_canonical", 0, map[string]any{
 		"scanned": res.Scanned, "changed": res.Changed, "merged": res.Merged, "skipped": res.Skipped,
-		"merges": res.Merges, "at": time.Now().UTC()}); err != nil {
+		"merges": res.Merges, "too_deep": res.TooDeep, "too_deep_ids": res.TooDeepIDs, "at": time.Now().UTC()}); err != nil {
 		return err
 	}
 
@@ -91,8 +98,8 @@ func (s *Store) runURLPathMigration(ctx context.Context) error {
 		return err
 	}
 
-	fmt.Printf("store: url path migration: scanned=%d changed=%d merged=%d skipped=%d in %s\n",
-		res.Scanned, res.Changed, res.Merged, res.Skipped, time.Since(start).Round(time.Millisecond))
+	fmt.Printf("store: url path migration: scanned=%d changed=%d merged=%d skipped=%d too_deep=%d in %s\n",
+		res.Scanned, res.Changed, res.Merged, res.Skipped, res.TooDeep, time.Since(start).Round(time.Millisecond))
 
 	return nil
 }
@@ -159,6 +166,13 @@ func (s *Store) canonicalizeURLPaths(ctx context.Context, scanPage, applyChunk i
 			if err != nil {
 				res.Skipped++ // no longer parses under today's rules: leave it exactly as it is
 				continue
+			}
+
+			if !normalize.URLEntryWithinLimits(normalize.MatchType(mt), canonical) {
+				res.TooDeep++
+				if len(res.TooDeepIDs) < urlMigrationMaxMerges {
+					res.TooDeepIDs = append(res.TooDeepIDs, id)
+				}
 			}
 
 			if canonical == value {

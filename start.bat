@@ -2,7 +2,7 @@
 rem ====================================================================
 rem  START.BAT - nhan dup chuot file nay de chay he thong VSF Blacklist.
 rem  Moi lan chay no tu lam 4 viec:
-rem    1) kiem tra Docker  2) bat Postgres + Redis (du lieu duoc GIU NGUYEN)
+rem    1) kiem tra Docker  2) bat Postgres + Redis + Kafka (du lieu duoc GIU NGUYEN)
 rem    3) tat ban server cu neu dang chay  4) build lai code moi nhat roi chay
 rem  => Sua code xong chi can chay lai file nay, khong can lam gi them.
 rem ====================================================================
@@ -20,7 +20,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [2/4] Bat Postgres + Redis (du lieu duoc giu nguyen)...
+echo [2/4] Bat Postgres + Redis + Kafka (du lieu duoc giu nguyen)...
 rem --wait: cho Postgres qua healthcheck (pg_isready) roi moi chay tiep. Khong cho thi server co the
 rem ket noi luc Postgres con "starting up" va thoat ngay (loi SQLSTATE 57P03).
 docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 120
@@ -51,6 +51,10 @@ set REDIS_ADDR=localhost:6379
 set SESSION_SECRET=dev-secret-not-for-production-0123456789
 set BOOTSTRAP_ADMIN_EMAIL=admin@example.com
 set BOOTSTRAP_ADMIN_PASSWORD=ChangeMe-12345
+rem Kafka: nhat ky request (bang check_requests, giu 7 ngay). AI van di qua HTTP cho toi khi dat AI_TRANSPORT=kafka
+rem va AI_KAFKA_API_KEY_ID (xem README, muc Kafka).
+set KAFKA_BROKERS=localhost:9092
+set REQUEST_LOG_ENABLED=true
 
 rem Khoa ma hoa du lieu (DATA_KEY, DATA_PEPPER) nam trong file rieng, KHONG commit len git.
 if not exist "%~dp0.env.local.bat" (

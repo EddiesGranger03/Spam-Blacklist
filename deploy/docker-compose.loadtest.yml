@@ -24,7 +24,10 @@ services:
 
   redis:
     image: redis:7
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "vsf-load-redis"]
+    # U1: luôn đặt maxmemory (< mem_limit, chừa ~1/3 cho overhead/fork) + allkeys-lru. Thiếu nó Redis bị OOM-kill
+    # dưới tải (docs/SCALE_TEST.md 6.6) và rate limit/quota fail-open. Xem docs/RUNBOOK.md "Redis production".
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "vsf-load-redis",
+              "--maxmemory", "${REDIS_MAXMEMORY:-192mb}", "--maxmemory-policy", "allkeys-lru"]
     cpus: 1
     mem_limit: 256m
 

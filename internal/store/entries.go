@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"strings"
@@ -150,6 +151,20 @@ func (s *Store) UpdateEntry(ctx context.Context, id int64, in model.EntryInput, 
 // change_log: hash cũ ghi op remove + hash mới ghi op add (BLACKLIST) hoặc remove (WHITELIST). Khi giữ nguyên giá trị:
 // một dòng theo status mới (BLACKLIST->add, WHITELIST->remove). Luôn có ít nhất một dòng để epoch đổi.
 func (s *Store) UpdateEntryKey(ctx context.Context, id int64, in model.EntryInput, newKey *normalize.Key, actor model.Actor) (model.Entry, error) {
+	return s.updateEntryKey(ctx, id, in, newKey, nil, actor)
+}
+
+// ErrConflict: entry đã bị người khác sửa kể từ lần đọc mà caller dựa vào (xem UpdateEntryIfUnchanged).
+var ErrConflict = errors.New("entry was modified concurrently")
+
+// UpdateEntryIfUnchanged như UpdateEntry nhưng chỉ ghi khi updated_at của entry vẫn bằng expectUpdatedAt (kiểm tra dưới
+// khóa FOR UPDATE, cùng transaction với lần ghi), ngược lại trả ErrConflict và không đổi gì. Dùng cho ghi tự động (AI):
+// admin sửa entry giữa lúc AI đọc và AI ghi thì bản của admin thắng, không bị AI ghi đè.
+func (s *Store) UpdateEntryIfUnchanged(ctx context.Context, id int64, in model.EntryInput, expectUpdatedAt time.Time, actor model.Actor) (model.Entry, error) {
+	return s.updateEntryKey(ctx, id, in, nil, &expectUpdatedAt, actor)
+}
+
+func (s *Store) updateEntryKey(ctx context.Context, id int64, in model.EntryInput, newKey *normalize.Key, expect *time.Time, actor model.Actor) (model.Entry, error) {
 	// Store tự kiểm tra risk_score (cột SMALLINT) thay vì tin người gọi đã Validate.
 	score, err := riskScore16(in.RiskScore)
 	if err != nil {
@@ -173,6 +188,10 @@ func (s *Store) UpdateEntryKey(ctx context.Context, id int64, in model.EntryInpu
 		`SELECT `+entryCols+`, value_hash FROM blacklist_entries WHERE id=$1 FOR UPDATE`, id))
 	if err != nil {
 		return model.Entry{}, mapNotFound(err)
+	}
+
+	if expect != nil && !before.UpdatedAt.Equal(*expect) {
+		return model.Entry{}, ErrConflict
 	}
 
 	status := in.Status

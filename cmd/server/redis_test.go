@@ -128,7 +128,9 @@ func measure(t *testing.T, n, conc int, rdb *redis.Client) []time.Duration {
 
 	rc := cache.NewRedis(rdb, time.Minute)
 	keys := apikey.NewService(nil, rdb, 1000)
-	k := &model.APIKey{ID: 1, RPSLimit: 1000, DailyQuota: 1 << 40}
+	// RPSLimit rất lớn: test này đo ĐỘ TRỄ khi Redis treo, không đo giới hạn. Từ U2, Redis chết thì rate limit chuyển
+	// sang trần cục bộ rps_limit mỗi instance (có chủ đích), xem TestF9HungRedisKeepsLocalRateCap.
+	k := &model.APIKey{ID: 1, RPSLimit: 1_000_000, DailyQuota: 1 << 40}
 
 	lat := make([]time.Duration, n)
 
@@ -201,6 +203,29 @@ func TestF9RequestRedisBoundedWhenHung(t *testing.T) {
 
 	if got := lat[len(lat)-1]; got > 500*time.Millisecond {
 		t.Fatalf("max with hung Redis = %v, want <= 500ms", got)
+	}
+}
+
+// TestF9HungRedisKeepsLocalRateCap (U2): Redis treo -> rate limit fail-open nhưng KHÔNG mở toang: mỗi instance giữ trần
+// cục bộ rps_limit/burst như khi chạy không Redis.
+func TestF9HungRedisKeepsLocalRateCap(t *testing.T) {
+	p := startHangProxy(t, "")
+	rdb := newRequestRedis(p.Addr(), "", redisTuning{OpTimeout: 100 * time.Millisecond, BreakerFails: 3, BreakerCooloff: 2 * time.Second})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	keys := apikey.NewService(nil, rdb, 1000)
+	k := &model.APIKey{ID: 2, RPSLimit: 1, MaxBatch: 50} // burst 50, nạp lại 1 token/s
+	start := time.Now()
+
+	allowed := 0
+	for range 300 {
+		if keys.Allow(context.Background(), k, 1) == nil {
+			allowed++
+		}
+	}
+
+	if max := 50 + int(time.Since(start).Seconds()) + 1; allowed < 50 || allowed > max {
+		t.Fatalf("hung Redis: %d of 300 allowed, want local cap 50..%d", allowed, max)
 	}
 }
 

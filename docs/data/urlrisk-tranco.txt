@@ -1,0 +1,43 @@
+Sơ loại URL: tỷ lệ gắn cảnh báo trên domain phổ biến (Tranco top 1M)
+
+Ngày đo      : 2026-11-26
+Dữ liệu      : https://tranco-list.eu/top-1m.csv.zip (9.699.415 byte, top-1m.csv ngày 2026-11-25)
+               sha256 0a5b24213b4193907ea8577b104388f523f7f0f4d6212cdd592bd64f31c874a4
+               Danh sách gộp nhiều nguồn, trong đó Cloudflare Radar theo CC BY-NC 4.0; chỉ dùng để đo, không đưa vào sản phẩm.
+Cách đo      : normalize.Candidates(url, domain) -> lookalike.CheckHost -> urlrisk.Assess, đúng quy tắc mặc định.
+Giới hạn     : chỉ có tên domain (không path, không query), nên KHÔNG đo được báo nhầm do từ khóa trong đường dẫn.
+               Domain phổ biến không chắc đã sạch, nên tỷ lệ gắn cảnh báo là cận trên của tỷ lệ báo nhầm, không phải
+               tỷ lệ báo nhầm đã kiểm chứng.
+               Tỷ lệ BỎ SÓT chưa đo (cần danh sách link lừa đảo thật; điều khoản OpenPhish giới hạn mục đích dùng).
+
+1.000.000 dòng, 6 dòng không chuẩn hóa được, trung bình 1,4 µs mỗi URL (trước và sau các bản sửa như nhau).
+
+CÁC BẢN SỬA
+A. Với nhãn "xn--" không tính long_host, many_digits, many_hyphens, hyphens (các đặc điểm này do mã hóa sinh ra).
+   Nhãn thường trong cùng host vẫn được tính.
+B. Host gốc của dịch vụ lưu trữ dùng chung (github.io, gitlab.io) không bị tính brand_in_subdomain vì chính tên của nó.
+   Trang con (paypal.github.io) vẫn bị tính.
+
+KẾT QUẢ (trước khi sửa -> sau A -> sau B)
+
+Top        | Domain tin cậy | Không tín hiệu                | Nghi ngờ                  | Nguy hiểm
+1.000      | 60             | 893 -> 893 -> 894             | 45 -> 45 -> 45            | 2 -> 2 -> 1
+10.000     | 95             | 9.610 -> 9.610 -> 9.612       | 289 -> 290 -> 290         | 5 -> 4 -> 2
+100.000    | 148            | 97.525 -> 97.525 -> 97.527    | 2.280 -> 2.296 -> 2.296   | 45 -> 29 -> 27
+1.000.000  | 227            | 962.458 -> 962.458 -> 962.460 | 36.936 -> 37.065 -> 37.065| 373 -> 244 -> 242
+
+Sau cả hai bản sửa, top 1M: nghi ngờ 3,707%, nguy hiểm 0,024%.
+A chuyển 129 domain punycode từ "nguy hiểm" xuống "nghi ngờ". B bỏ cảnh báo của đúng hai domain github.io, gitlab.io.
+
+Tín hiệu có mặt trong 242 domain "nguy hiểm": scam_keywords 167, brand_in_subdomain 75, hyphens 65, risky_tld 22,
+long_host 6, credential_keywords 5, many_digits 5, many_hyphens 5.
+Tín hiệu có mặt trong 37.065 domain "nghi ngờ": risky_tld 22.548, scam_keywords 11.981, many_digits 4.260,
+punycode 1.428, brand_in_subdomain 1.348, hyphens 942, many_hyphens 501, long_host 468, credential_keywords 332,
+url_shortener 16.
+
+Điểm yếu còn lại (CHƯA sửa)
+1. Domain có vẻ của chính hãng nhưng không trong danh sách tin cậy bị "nguy hiểm": ssl-images-amazon.com,
+   amazon-ads-attestation.com, google.cf, google.ml (chưa xác minh chủ sở hữu từng domain).
+2. risky_tld nặng đúng bằng ngưỡng nghi ngờ (0,25), nên mọi domain .xyz, .top, .live... đều "nghi ngờ".
+3. Phần lớn scam_keywords là site cờ bạc (casino, bonus, jackpot): có coi là báo nhầm hay không tùy chính sách.
+4. Mọi domain punycode vẫn ít nhất "nghi ngờ" (punycode 0,40), kể cả tên miền quốc tế hợp lệ.

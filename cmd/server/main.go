@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"vsf/internal/aibus"
 	"vsf/internal/apikey"
 	"vsf/internal/auth"
 	"vsf/internal/cache"
@@ -21,11 +23,14 @@ import (
 	"vsf/internal/filter"
 	"vsf/internal/handler"
 	"vsf/internal/inspector"
+	"vsf/internal/lookalike"
 	"vsf/internal/metrics"
 	"vsf/internal/model"
 	"vsf/internal/seal"
 	"vsf/internal/snapshot"
 	"vsf/internal/store"
+	"vsf/internal/urlreview"
+	"vsf/internal/urlrisk"
 	"vsf/internal/verify"
 )
 
@@ -73,6 +78,7 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 	// sẽ chuyển bảng plaintext sang bố cục mã hóa.
 	st.SetSealer(sl)
 	st.SetAuditKey(store.AuditKeyFrom(cfg.AuditKey, cfg.SessionSecret))
+	st.SetAuditShards(cfg.AuditChainShards) // trước WithOwnPool: pool AI sao chép thiết lập này
 	log.Info("encryption at rest enabled", "key_version", cfg.DataKeyVersion, "versions_readable", sl.Versions())
 	// Vân tay khóa (không lộ khóa) để đối chiếu với nơi lưu khóa: mất khóa thì dữ liệu không thể giải mã lại.
 	log.Info("data key fingerprints: hãy sao lưu DATA_KEY, DATA_PEPPER và DATA_KEY_V<n> ở nơi tách biệt với bản sao lưu DB",
@@ -112,6 +118,7 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 		subRdb = newPubSubRedis(cfg.RedisAddr, cfg.RedisPassword)
 		defer subRdb.Close()
 		rc = cache.NewRedis(rdb, cfg.CacheTTL)
+		checkRedisMemory(ctx, subRdb, log) // U1: cảnh báo nếu thiếu maxmemory/allkeys-lru (client Pub/Sub: timeout dài hơn)
 	}
 
 	bm := filter.NewManager()
@@ -122,6 +129,57 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 	}
 	chk := checker.New(cfg.DefaultRegion, bm, rc, st, feed)
 	chk.SetCacheSealer(sl)
+	chk.SetBatchConcurrency(cfg.BatchWorkers()) // U6: trần toàn cục số mục batch chạy đồng thời
+
+	// U3: pool riêng cho ghi AI (tạo SAU khi đã gắn sealer/khóa audit/notifier: Store riêng là bản sao các thiết lập đó).
+	var aiSt *store.Store
+	if cfg.AIPGMaxConns > 0 {
+		if aiSt, err = st.WithOwnPool(ctx, cfg.AIPGMaxConns); err != nil {
+			return fmt.Errorf("open ai write pool: %w", err)
+		}
+
+		defer aiSt.Close()
+		log.Info("ai writes use a separate postgres pool", "max_conns", cfg.AIPGMaxConns)
+		metrics.RegisterFuncs([]metrics.FuncMetric{{Name: "vsf_db_ai_pool_in_use",
+			Help: "Postgres connections in use by the separate AI write pool (AI_PG_MAX_CONNS).",
+			F:    func() float64 { n, _ := aiSt.PoolStats(); return float64(n) }}})
+	}
+
+	look, err := lookalike.Load(cfg.LookalikeProtectedFile)
+	if err != nil {
+		return err
+	}
+
+	chk.SetLookalike(look)
+	log.Info("lookalike detection enabled", "protected_domains", look.Len(), "extra_file", cfg.LookalikeProtectedFile)
+	// Kafka (tùy chọn): nhật ký request và kênh trao đổi với bộ phận AI. Kafka không sẵn sàng lúc khởi động không chặn
+	// server: đường check không phụ thuộc Kafka, client tự nối lại.
+	kafka, err := setupKafka(ctx, cfg, sl, log)
+	if err != nil {
+		return err
+	}
+	defer kafka.close()
+
+	// Sơ loại URL: cảnh báo trên đường check (chỉ tính trên chuỗi) và ghi nền vào hàng đợi cho bộ phận AI.
+	var review *urlreview.Queue
+
+	if cfg.URLRiskEnabled {
+		var writer urlreview.Store = st
+		if aiSt != nil {
+			writer = aiSt // ghi nền không chiếm kết nối của đường check
+		}
+
+		if kafka.reliable != nil && cfg.AITransport == config.AITransportKafka {
+			// Hàng đợi là topic url.review.requests; tra "đã có trong DB chưa" vẫn dùng pool ghi nền.
+			writer = aibus.NewReviewWriter(writer, kafka.reliable, aibus.NewTokens(sl), cfg.URLReviewTTL, cfg.URLReviewMaxPending)
+		}
+
+		review = urlreview.New(writer, log, urlreview.Config{SampleRate: cfg.URLReviewSampleRate, TTL: cfg.URLReviewTTL,
+			MaxPending: cfg.URLReviewMaxPending})
+		chk.SetRisk(urlrisk.New(look, lookalike.DefaultDomains()), review)
+		log.Info("url pre-screening enabled", "sample_rate", cfg.URLReviewSampleRate, "ttl", cfg.URLReviewTTL.String())
+	}
+
 	keys := apikey.NewService(st, rdb, cfg.RateLimitRPS)
 
 	metrics.RegisterGauges(
@@ -192,9 +250,14 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 	}, log)
 
 	ins := inspector.New(200)
-	h, err := handler.New(handler.Deps{Cfg: cfg, Log: log, Store: st, Checker: chk, Feed: feed, Bloom: bm, Snapshots: syncer, Verify: ver, APIKeys: keys, Inspector: ins})
+	h, err := handler.New(handler.Deps{Cfg: cfg, Log: log, Store: st, AIStore: aiSt, Checker: chk, Feed: feed, Bloom: bm, Snapshots: syncer, Verify: ver, APIKeys: keys, Inspector: ins,
+		TrustedHost: look.Protected, ReviewTokens: aibus.NewTokens(sl), AIResults: kafka.results()})
 	if err != nil {
 		return err
+	}
+
+	if kafka.recorder != nil {
+		h.RequestLog = kafka.recorder
 	}
 
 	srv := &http.Server{
@@ -243,7 +306,12 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 				"interval", cfg.PollInterval.String())
 		}
 		go supervise(ctx, log, "filter-snapshot", loopRestartDelay, syncer.Run)
+
+		if review != nil {
+			go supervise(ctx, log, "url-review", loopRestartDelay, review.Run)
+		}
 		go supervise(ctx, log, "filter-verify", loopRestartDelay, func(c context.Context) { ver.Run(c) })
+		kafka.start(ctx, log, cfg, h, st)
 		go supervise(ctx, log, "background-jobs", loopRestartDelay, func(c context.Context) {
 			backgroundJobs(c, log, st, feed, keys, cfg)
 		})

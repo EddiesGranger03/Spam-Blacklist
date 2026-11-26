@@ -15,7 +15,7 @@ import (
 
 // testRedis trả client tới Redis thật (TEST_REDIS_ADDR, TEST_REDIS_PASSWORD); bỏ qua nếu chưa cấu hình.
 // Mỗi test dùng ID key ngẫu nhiên nên không cần dọn dẹp và không đụng dữ liệu thật (khóa rl:* tự hết hạn).
-func testRedis(t *testing.T) *redis.Client {
+func testRedis(t testing.TB) *redis.Client {
 	t.Helper()
 
 	addr := os.Getenv("TEST_REDIS_ADDR")

@@ -20,6 +20,7 @@ import (
 	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"vsf/internal/aibus"
 	"vsf/internal/apikey"
 	"vsf/internal/auth"
 	"vsf/internal/changefeed"
@@ -51,9 +52,12 @@ type VerifyStatus interface {
 }
 
 type Deps struct {
-	Cfg       config.Config
-	Log       *slog.Logger
-	Store     *store.Store
+	Cfg   config.Config
+	Log   *slog.Logger
+	Store *store.Store
+	// AIStore (tùy chọn): Store có pool riêng cho ghi AI (store.WithOwnPool, AI_PG_MAX_CONNS), để ghi hàng loạt
+	// không chiếm kết nối của đường check (U3). nil = dùng Store.
+	AIStore   *store.Store
 	Checker   *checker.Checker
 	Feed      *changefeed.Feed
 	Bloom     FilterStatus
@@ -61,6 +65,15 @@ type Deps struct {
 	Verify    VerifyStatus   // tùy chọn (nil = không báo): bộ kiểm tra âm tính giả của filter
 	APIKeys   *apikey.Service
 	Inspector *inspector.Inspector
+	// TrustedHost (tùy chọn): host thuộc domain được bảo vệ. Kết luận độc hại của AI cho URL từ hàng đợi trên host đó
+	// chỉ được báo admin.
+	TrustedHost func(host string) bool
+	// RequestLog (tùy chọn): nhận mỗi mục đã check SAU khi response đã gửi (Kafka topic check.requests). nil = tắt.
+	RequestLog RequestRecorder
+	// AIResults (tùy chọn, AI_TRANSPORT=kafka): gửi kết quả từng kết luận của AI về topic url.review.results.
+	AIResults AIResultPublisher
+	// ReviewTokens ký và kiểm tra review_token của url.review.* (AI_TRANSPORT=kafka).
+	ReviewTokens aibus.Tokens
 }
 
 type Handler struct {
@@ -74,7 +87,7 @@ type Handler struct {
 	routeIndex   map[string]routeInfo
 }
 
-var pageNames = []string{"login", "entries", "check", "import", "audit", "users", "apikeys"}
+var pageNames = []string{"login", "entries", "check", "import", "audit", "users", "apikeys", "ai"}
 
 // New tạo Handler từ các phụ thuộc: nạp template, khởi tạo throttle và bộ quản lý job import.
 func New(d Deps) (*Handler, error) {
@@ -134,8 +147,15 @@ func (h *Handler) Router() http.Handler {
 
 	r.Route("/v1", func(r chi.Router) {
 		r.Use(h.apiAuth)
-		r.Get("/check", h.apiCheckOne)
-		r.Post("/check/batch", h.apiCheckBatch)
+
+		r.Group(func(r chi.Router) {
+			r.Use(requireScope(model.ScopeCheck))
+			r.Get("/check", h.apiCheckOne)
+			r.Post("/check/batch", h.apiCheckBatch)
+		})
+
+		r.With(h.aiOverHTTP, requireScope(model.ScopeAIWrite)).Post("/ai/verdicts", h.apiAIVerdicts)
+		r.With(h.aiOverHTTP, requireScope(model.ScopeAIWrite)).Get("/ai/queue", h.apiAIQueue)
 	})
 
 	r.Get("/", func(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +194,10 @@ func (h *Handler) Router() http.Handler {
 				r.Get("/import/{job}", h.importStatus)
 				r.Get("/export", h.exportCSV)
 				r.Get("/audit", h.auditPage)
+				r.Get("/ai", h.aiPage)
+				r.Post("/ai/{id}/ack", h.aiAck)
+				r.Post("/ai/{id}/remove", h.aiRemove)
+				r.Post("/ai/{id}/whitelist", h.aiWhitelist)
 			})
 
 			r.Group(func(r chi.Router) {
@@ -192,6 +216,7 @@ func (h *Handler) Router() http.Handler {
 				r.Post("/apikeys", h.apiKeyCreate)
 				r.Post("/apikeys/{id}/revoke", h.apiKeyRevoke)
 				r.Post("/apikeys/{id}/rotate", h.apiKeyRotate)
+				r.Post("/apikeys/{id}/scopes", h.apiKeyScopes)
 			})
 		})
 	})
@@ -452,6 +477,7 @@ type pageData struct {
 	User       *model.Session
 	CanEdit    bool
 	IsAdmin    bool
+	AIOpen     string // số thông báo AI chưa xử lý cho menu ("" = không có hoặc không đọc được), chỉ editor trở lên
 	Categories []string
 	Data       any
 }
@@ -459,7 +485,8 @@ type pageData struct {
 var flashMessages = map[string]string{
 	"created": "Đã thêm.", "updated": "Đã cập nhật.", "deleted": "Đã xóa.",
 	"user_created": "Đã tạo người dùng.", "user_updated": "Đã cập nhật người dùng.",
-	"key_revoked": "Đã thu hồi API key.", "logged_out": "Bạn đã đăng xuất.",
+	"key_revoked": "Đã thu hồi API key.", "logged_out": "Bạn đã đăng xuất.", "key_scopes": "Đã cập nhật quyền của API key.",
+	"ai_ack": "Đã xác nhận.", "ai_removed": "Đã gỡ entry.", "ai_whitelisted": "Đã chuyển entry sang WHITELIST.",
 }
 
 // newPage dựng dữ liệu chung cho trang (tiêu đề, CSRF, quyền của người dùng).
@@ -471,6 +498,10 @@ func (h *Handler) newPage(r *http.Request, title, active string, data any) pageD
 		pd.User, pd.CSRF = s, s.CSRFToken
 		pd.CanEdit = s.Role.AtLeast(model.RoleEditor)
 		pd.IsAdmin = s.Role == model.RoleAdmin
+
+		if pd.CanEdit && h.Store != nil {
+			pd.AIOpen = h.aiOpenBadge(r)
+		}
 	}
 
 	return pd

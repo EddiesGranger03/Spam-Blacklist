@@ -36,6 +36,10 @@ type Key struct {
 	Value     string
 	Hash      int64
 	Blind     []byte // keyed lookup index; nil when no Hasher is installed
+	// Broadened: khóa biến thể mở rộng (URL: host bỏ port, path giải mã %2f, exact bỏ query). Chỉ dùng để khớp BLACKLIST;
+	// entry WHITELIST khớp riêng qua khóa này bị bỏ qua (normalize.WhitelistEligible).
+	Broadened bool
+	decoded   bool // URL: khóa thuộc cách hiểu path coi %2f là "/" (xem WhitelistEligible)
 }
 
 // Hasher tính hash có khóa (khóa partition/Bloom) và chỉ mục blind của một giá trị. Store cài một Hasher khi bật mã hóa lưu trữ,

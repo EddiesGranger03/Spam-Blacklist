@@ -201,3 +201,174 @@ Người trực cần làm:
    ORDER BY seq;`. Nghi vấn đã biết: `change_log` op=2 gỡ **theo hash**; nếu nhiều dòng chung một `value_hash` mà chỉ
    một dòng bị xóa/WHITELIST, hash bị gỡ dù dòng BLACKLIST còn lại → đúng là âm tính giả (bộ kiểm tra sẽ bắt được).
 4. Sau rebuild, xác nhận `vsf_filter_verify_false_negative_total` ngừng tăng ít nhất 3 chu kỳ.
+
+## 12. Tín hiệu domain giả (lookalike)
+
+Mỗi check type `url` tính `lookalike_of` / `lookalike_reason` (package `internal/lookalike`): skeleton theo Unicode UTS #39
+(`confusables.txt` 18.0.0 nhúng trong binary, giấy phép Unicode v3 ở `internal/lookalike/data/LICENSE-UNICODE.txt`) so với
+danh sách domain được bảo vệ. Không truy cập DB/Redis, không cache, không đổi quyết định blacklist/whitelist.
+
+- **Khởi động**: log `lookalike detection enabled protected_domains=<n>`. Dựng bảng ~4 ms. `LOOKALIKE_PROTECTED_FILE` thiếu,
+  quá 1 MB, hoặc có dòng không phải domain đăng ký được (vd `com.vn`) thì server **từ chối khởi động** (lỗi cấu hình phải lộ ngay).
+- **Thêm domain bảo vệ** (vd domain của khách hàng): ghi vào file (một domain mỗi dòng, subdomain tự rút về eTLD+1),
+  đặt `LOOKALIKE_PROTECTED_FILE`, rolling restart. Không cần sửa code. Muốn thêm vào danh sách mặc định: sửa
+  `internal/lookalike/data/protected.txt` rồi chạy `go test ./internal/lookalike` (test khẳng định không domain nào trong danh sách bị gắn cờ).
+- **Báo nhầm** (một domain hợp lệ bị gắn cờ): thêm entry WHITELIST cho domain đó (URL khớp WHITELIST thì bỏ tín hiệu),
+  hoặc thêm nó vào `LOOKALIKE_PROTECTED_FILE` nếu đó là domain của chính tổ chức được bảo vệ.
+- **Cập nhật dữ liệu Unicode**: tải `https://www.unicode.org/Public/security/latest/confusables.txt` đè lên
+  `internal/lookalike/data/confusables.txt`, sửa dòng phiên bản trong `internal/lookalike/confusables.go`, chạy test.
+- **Metric**: `vsf_check_lookalike_total{reason}` (`confusable`, `combo`, `subdomain`, `mixed_script`). Không page; theo dõi
+  xu hướng. Tăng đột biến `confusable`/`combo` thường là một chiến dịch phishing mới: tra log truy cập của client gọi API để
+  lấy domain rồi cân nhắc thêm entry BLACKLIST.
+- **Tỉ lệ báo nhầm đo được** (2026-11-22, Tranco top 1M, list ID `46YLX`, https://tranco-list.eu/list/46YLX): **0 / 1.000.000**
+  domain bị gắn cờ (cả 1.389 domain IDN trong list), tức cận trên báo nhầm < 0,0001% trên domain phổ biến. Hai luật cố ý
+  KHÔNG bật vì đo thấy nhiễu: typo khoảng cách sửa 1 với thương hiệu ≥ 6 ký tự gắn cờ 783 domain (0,078%, hầu hết hợp lệ:
+  `tiktokv.com`, `wikimedia.org`, `cloud.com`, `otpbank.ru`), combo chữ thật gắn cờ 785 domain (0,079%: `google-analytics.com`,
+  `apple-dns.net`, `youtube-nocookie.com`). Đo lại: tải `top-1m.csv` rồi
+  `LOOKALIKE_TRANCO_FILE=/path/top-1m.csv go test -run Tranco -v ./internal/lookalike` (đặt thêm
+  `LOOKALIKE_TRANCO_MAX_RATE=0.0001` để fail khi vượt ngưỡng). Lưu ý: top list gần như không chứa domain lừa đảo nên phép đo
+  này chỉ đo báo nhầm, không đo tỉ lệ bắt được (phần đó do unit test các cặp homoglyph phủ).
+- **Giới hạn đã biết**: không bắt typosquat không phải homoglyph (`gooogle.com`, `vietcombnak.com`), chữ thật khác TLD
+  (`google.net`), chữ thật trong combo (`login-gmail.com`), `vv`~`w` (không có trong confusables.txt). Thương hiệu có
+  label < 4 ký tự (`acb`, `vib`, `be`, `x`) chỉ được bảo vệ ở mức cả domain (`аcb.com.vn`), không ở mức label khác TLD.
+
+## 13. Service AI ghi vào blacklist (`POST /v1/ai/verdicts`)
+
+Hợp đồng API cho team AI: README mục "API cho service AI". Luồng: AI gửi lô → chuẩn hóa từng URL → tra trạng thái khóa
+(2 truy vấn cho cả lô: entry hiện có + bảng `ai_entries`) → quyết định theo luật "admin thắng AI" → ghi bằng
+`store.CreateEntry` / `store.UpdateEntryIfUnchanged` (change_log + audit + Pub/Sub, y như form admin) → ghi thông báo vào
+`ai_notifications` → admin xử lý trên **/admin/ai**.
+
+- **Cấp key cho team AI**: trang *API keys* (role `admin`) → tạo key, tích `ai_write` (bỏ `check` nếu team đó không cần
+  check), đặt "Cỡ batch tối đa" = cỡ lô của AI (vd 1000), RPS/quota phù hợp. Key cũ vẫn là `check`, không đổi gì.
+  Đổi quyền key đang dùng: ô "Quyền" + "Lưu quyền" trên dòng của key (audit `apikey.scopes`; server khác thấy sau ≤ 30 s).
+  **Cắt quyền ghi khẩn cấp**: bỏ tích `ai_write` (hoặc Thu hồi key) — check của khách khác không bị ảnh hưởng.
+- **Trang AI** (editor trở lên; số chưa xử lý hiện trên menu, tối đa "999+"): mỗi dòng là một (khóa, loại thông báo);
+  AI gửi lại cùng đề xuất chỉ tăng `×N lần`. Nút: **Xác nhận** (giữ nguyên entry), **Gỡ** (`DeleteEntry`; AI không thêm
+  lại khóa này), **Chuyển WHITELIST** (`UpdateEntry` status WHITELIST; từ đó entry là của admin). Mọi thao tác có audit
+  `ai.ack` / `ai.removed` / `ai.whitelisted` (kèm `entry.delete` / `entry.update` của store). Gỡ/whitelist một entry đóng
+  luôn các thông báo khác của entry đó. Đề xuất y hệt (khóa, loại, verdict) mà admin đã xử lý thì không báo lại.
+- **"Của AI" nghĩa là gì**: `ai_entries.entry_updated_at` = `blacklist_entries.updated_at` ngay sau lần AI ghi. Admin sửa,
+  import (upsert), đổi status hay tool nào khác làm `updated_at` đổi → entry thành của admin vĩnh viễn (AI chỉ còn thông
+  báo). Lần ghi của AI kiểm tra lại điều kiện này dưới `FOR UPDATE` trong cùng transaction (`store.ErrConflict`), nên admin
+  sửa đúng lúc AI đang gửi lô cũng không bị ghi đè. Bảng `blacklist_entries` không thêm cột/trigger nào.
+- **Metric**: `vsf_ai_verdicts_total{result}` (`created`, `updated`, `skipped`, `invalid`, `error`). `invalid` tăng = AI
+  gửi sai hợp đồng (báo team AI); `error` > 0 = DB lỗi khi ghi (log `ai create entry` / `ai update entry`); `created` tăng
+  đột biến = AI đang chặn hàng loạt — xem /admin/ai, cắt `ai_write` nếu sai. 403 thiếu scope đếm ở
+  `vsf_apikey_requests_total{status="forbidden_scope"}`.
+- **Tải**: mỗi mục độc hại = 1 transaction + 1 audit (audit chain tuần tự hóa bằng advisory lock) + 1 message Pub/Sub; đo
+  lô 1000 mục ~2 s với `AI_WRITE_WORKERS=4` (Postgres container cục bộ). Đường check đọc qua pool đọc/replica, không chờ
+  khóa của lần ghi; ghi AI dùng pool riêng `AI_PG_MAX_CONNS` (mục 14.2). Muốn ghi nhanh hơn: tăng `AI_WRITE_WORKERS` cùng
+`AI_PG_MAX_CONNS`.
+- **Giới hạn đã biết**: (1) thông báo mã hóa bằng khóa dữ liệu hiện tại; `cmd/rekey` không viết lại `ai_notifications`,
+  gỡ khóa cũ (`DATA_KEY_V<n>`) thì thông báo cũ hiện `[không giải mã được]` (entry không bị ảnh hưởng). (2) `cmd/rotate-pepper`
+  không viết lại `value_hash`/`value_blind` của `ai_entries`/`ai_notifications`: sau khi xoay pepper, entry AI đã bị gỡ có
+  thể bị AI thêm lại, và entry AI cũ bị coi là của admin (an toàn: AI không sửa được). (3) AI chặn một prefix nằm dưới
+  WHITELIST rộng hơn (vd WHITELIST domain) thì entry vẫn được tạo nhưng không có hiệu lực (WHITELIST thắng), không có thông
+  báo riêng. (4) Entry bị xóa ở trang Blacklist (không qua trang AI) thì thông báo cũ vẫn mở, hiện "đã gỡ" — bấm Xác nhận.
+
+## 14. Tải: Redis production, pool ghi AI, chi phí URL, batch (U1, U3, U5, U6)
+
+Bối cảnh và số đo: docs/SCALE_TEST.md mục 6.6.
+
+### 14.1 Cấu hình Redis production (BẮT BUỘC)
+
+Redis giữ cache check (`chk:*`, TTL `CACHE_TTL`), token bucket rate limit (`rl:*`) và quota ngày (`quota:*`), đồng thời là
+kênh Pub/Sub. Cấu hình mặc định của `redis:7` là **không có `maxmemory`**: cache phình tới khi container hoặc máy hết RAM
+và Redis bị **OOM-kill**. Lần đo ở 12k rps, container 128 MB chết sau ~16 phút. Khi đó rate limit và quota **fail-open**
+(chỉ còn trần cục bộ theo instance của U2), cache mất, đồng bộ chuyển sang poll 1 s.
+
+```
+maxmemory <~70% RAM dành cho Redis>   # vd 256mb trong container 384 MB; tính: ~340 B/khóa cache,
+                                      # 6.000 rps × 10% xuống DB × TTL 10 phút ≈ 360k khóa ≈ 120 MB
+maxmemory-policy allkeys-lru
+save ""            # tùy chọn: dữ liệu đều tái tạo được, không cần RDB/AOF
+appendonly no
+```
+
+Vì sao `allkeys-lru` mà không phải `volatile-lru` hay `noeviction`:
+- `noeviction`: Redis đầy thì mọi lệnh ghi trả lỗi OOM. Cache không ghi được và `INCRBY` của quota lỗi (quota fail-open).
+- `volatile-lru` chỉ evict khóa có TTL. Mọi khóa của server đều có TTL nên trong thực tế gần như giống `allkeys-lru`,
+  nhưng một khóa quota mất TTL (lệnh `EXPIRE` lỗi) sẽ không bao giờ bị evict. `allkeys-lru` đơn giản và không có ngoại lệ.
+- Khóa rate limit bị evict: bucket được tạo lại **đầy** (= `burst`), nên key đó được thêm tối đa một burst. Điều này chỉ
+  xảy ra khi key ít dùng (LRU giữ khóa nóng; key đang bị giới hạn luôn nóng). Khóa idle cũng tự hết hạn sau
+  `burst/rps` giây, nên bị evict hay hết hạn đều cho cùng kết quả.
+- Khóa quota bị evict: bộ đếm ngày của key về 0, key được dùng thêm tối đa một `daily_quota` trong ngày đó. Đây là rủi ro
+  thật duy nhất. Nó chỉ xảy ra khi Redis thiếu bộ nhớ tới mức evict cả khóa đang được dùng, và cảnh báo bên dưới phải
+  bắt được trước. Cần quota tuyệt đối thì dùng một Redis riêng cho `rl:*`/`quota:*`, với `maxmemory` dư lớn.
+
+Compose trong `deploy/` đã đặt `--maxmemory ${REDIS_MAXMEMORY:-256mb} --maxmemory-policy allkeys-lru`. Redis managed
+(ElastiCache, Memorystore…) thường chặn `CONFIG`: đặt trong parameter group. Server đọc cấu hình lúc khởi động và:
+- log `redis memory misconfigured: ...` + `vsf_redis_eviction_configured 0` nếu thiếu `maxmemory`/policy không phải `allkeys-*`;
+- `vsf_redis_eviction_configured -1` nếu không đọc được (`CONFIG` bị chặn): kiểm tra ở phía nhà cung cấp.
+
+**Cảnh báo nên đặt** (Prometheus + redis_exporter):
+
+| Cảnh báo | Điều kiện | Ý nghĩa / việc làm |
+|---|---|---|
+| Redis cấu hình thiếu | `vsf_redis_eviction_configured == 0` | sửa `maxmemory`/policy (xem trên) |
+| Redis gần đầy | `redis_memory_used_bytes / redis_memory_max_bytes > 0.9` trong 10 phút | sắp evict mạnh, tăng `maxmemory` |
+| Evict liên tục | `rate(redis_evicted_keys_total[5m]) > 100` | cache đang thiếu chỗ (hit giảm, tải DB tăng); khóa quota có thể bị evict |
+| Redis bị kill/restart | `changes(redis_uptime_in_seconds[10m]) > 0` hoặc container `OOMKilled` | không được xảy ra khi đã đặt `maxmemory` |
+| Rate limit/quota fail-open | `rate(vsf_ratelimit_backend_errors_total[1m]) > 0` hoặc `rate(vsf_quota_backend_errors_total[1m]) > 0` | Redis lỗi/đầy: giới hạn đang dựa vào trần cục bộ, quota không được trừ |
+| Breaker Redis mở | `vsf_redis_breaker_open == 1` | Redis treo/chết (mục 6) |
+
+Không có `redis_exporter` thì xem tay: `redis-cli info memory` (`used_memory`, `maxmemory`, `maxmemory_policy`) và
+`redis-cli info stats | grep evicted_keys`.
+
+### 14.2 Pool Postgres riêng cho ghi AI (`AI_PG_MAX_CONNS`)
+
+`POST /v1/ai/verdicts` đọc và ghi qua một pool riêng tới primary (mặc định 4 kết nối). Pool này dùng cùng sealer, khóa
+audit và Pub/Sub, ghi qua đúng các hàm store, nên change_log, audit và đồng bộ filter không đổi. Đường check không bao giờ
+chờ kết nối vì AI. Tổng kết nối mỗi pod = `PG_MAX_CONNS + AI_PG_MAX_CONNS`, nên tính lại `max_connections`. Metric:
+`vsf_db_ai_pool_in_use` (pool AI) và `vsf_db_pool_in_use` (pool chung). Giữ `AI_WRITE_WORKERS ≤ AI_PG_MAX_CONNS`: worker
+dư chỉ xếp hàng chờ kết nối.
+
+Mỗi mục AI có deadline riêng 10 s. Cả lô chỉ bắt đầu mục mới trong 40 s, mục còn lại trả `status=retry`. Trên Postgres
+fsync=on, lô 1000 mục mất ~13 s (trước đây các mục cuối thành `error` vì cả lô chung một deadline 10 s). Nhiều `retry`
+nghĩa là DB ghi chậm: kiểm tra Postgres, hoặc giảm cỡ lô.
+
+### 14.3 Chi phí URL trong rate limit (U5) và trần batch (U6)
+
+Công thức: README, mục "Rate limit và quota tính theo chi phí". Khách gửi URL thường thì không đổi gì. Key chuyên gửi URL
+rất sâu/dài sẽ chạm `rps_limit` sớm hơn (429). Nếu đó là khách hợp lệ thì tăng `rps_limit`, đừng tắt cơ chế. Theo dõi
+`rate(vsf_api_cost_units_total[5m]) / rate(vsf_api_items_total[5m])`: bình thường ≈ 1,0x; tăng đột biến thường là
+traffic URL nhồi tầng.
+
+`CHECK_BATCH_WORKERS` (mặc định 4 × số CPU, tối thiểu 16) là trần toàn pod số mục batch chạy đồng thời.
+`vsf_check_batch_inflight` thường xuyên chạm trần và `vsf_check_batch_queued_total` tăng nhanh nghĩa là pod đang bão hòa
+vì batch: thêm pod. Tăng trần không giúp gì vì CPU đã hết.
+
+### 14.x Rate limit dùng chung (U2) và chuỗi audit song song (U4)
+
+- **Rate limit (local token lease):** bucket theo key vẫn nằm trên Redis, dùng chung mọi pod. Mỗi pod thuê trước một lô L = min(rps_limit/10, 50) token bằng một lệnh và tiêu trong RAM (key có rps_limit < 10 hỏi Redis mỗi request). Quota ngày trừ cùng lệnh, không bao giờ vượt; lô hết hạn sau 1 s thì hoàn phần dư. Sai số: trong mọi cửa sổ W, số request được nhận ≤ burst + rps_limit·W + L × số pod. **Redis lỗi:** fail-open nhưng có trần cục bộ rps_limit/burst mỗi pod (không còn mở toang), quota bỏ qua; theo dõi `vsf_ratelimit_backend_errors_total`.
+- **Tăng số chuỗi audit (`AUDIT_CHAIN_SHARDS`, 1..64, mặc định 1).** Nên đặt ≥ số transaction ghi đồng thời (PG_MAX_CONNS của pool ghi + AI_PG_MAX_CONNS), ví dụ 16. **Chỉ tăng khi MỌI pod đã chạy bản có migration 010**: pod bản cũ còn chạy sẽ nối sai và `/admin/audit/verify` báo đứt chuỗi 0 (báo động giả, không mất dữ liệu). Thứ tự: (1) deploy bản mới với mặc định 1; (2) xác nhận không còn pod cũ; (3) đặt `AUDIT_CHAIN_SHARDS=16` rồi rolling restart. Giảm/tăng về sau đều an toàn. `/admin/audit/verify` có thêm trường `chains`.
+
+
+## 15. Sơ loại URL và hàng đợi cho bộ phận AI (`URL_RISK_ENABLED`)
+
+Hợp đồng API: README, mục "Sơ loại URL và hàng đợi cho bộ phận AI".
+
+- **Bật/tắt:** đặt `URL_RISK_ENABLED=true|false` rồi rolling restart. Tắt thì đường check như cũ, hàng đợi không nhận thêm; dòng cũ tự hết hạn. Cần migration 011 (tự chạy khi khởi động).
+- **Không ảnh hưởng check:** check chỉ chấm điểm trên chuỗi và đẩy vào bộ đệm 10.000 mục trong RAM. Ghi DB do một goroutine mỗi pod, tối đa một lô 500 URL mỗi 2 s, dùng pool ghi AI (`AI_PG_MAX_CONNS`).
+- **Metric:** `vsf_url_risk_total{level}`; `vsf_url_review_total{result}` với `queued`, `known` (đã có trong DB), `pulled`, `done`, `dropped_full`, `error`.
+- **Cảnh báo nên đặt:** `dropped_full` tăng (bộ đệm đầy: quá nhiều URL đáng ngờ so với tốc độ ghi cố định 250 URL/s mỗi pod, hoặc DB ghi chậm; URL nguy hiểm được ghi trước); `error` tăng (không ghi được: URL của lô đó bị bỏ, check không bị ảnh hưởng); `queued` tăng mà `pulled` đứng yên (bộ phận AI không kéo).
+- **Quá tải phía AI:** không cần làm gì, họ lấy mục ưu tiên cao trước; dòng thừa bị bỏ theo `URL_REVIEW_MAX_PENDING`, dòng cũ hết hạn theo `URL_REVIEW_TTL`. Giảm tải: đặt `URL_REVIEW_SAMPLE_RATE=0`.
+- **Dữ liệu:** URL, mục tiêu chặn và lý do được mã hóa; giá trị tham số bị che trước khi lưu. URL chưa che chỉ nằm trong RAM tới lần ghi kế tiếp. `cmd/rekey`/`rotate-pepper` không viết lại bảng này (dòng tạm thời: dòng không giải mã được bị bỏ qua và tự hết hạn).
+- **Giới hạn đã biết:** đoạn path không được che; URL whitelist vẫn có thể hiện cảnh báo `risk` (đường check không đọc DB cho URL không có trong filter) nhưng không được đưa vào hàng đợi; URL admin gõ ở "Check thử" cũng được tính như check thường; độ chính xác của luật trên dữ liệu thật chưa đo.
+
+
+## 16. Kafka: nhật ký request và kênh cho bộ phận AI
+
+Thiết kế: README, mục "Kafka: nhật ký request và kênh trao đổi với bộ phận AI".
+
+- **Kafka chết hoặc chậm:** check không bị ảnh hưởng (đo: docs/data/kafka.txt, Kafka tạm dừng 40 s ở 3.000 rps: 0 lỗi, p99 ~1 ms). Sự kiện nhật ký Kafka chưa nhận được ghi ra đĩa (`spooled`, gauge `vsf_request_log_spool_bytes`) và tự gửi lại khi Kafka lên (`replayed`), thử lại mỗi 5 s, backoff tới 1 phút; đo: 120.627 sự kiện ghi đĩa, gửi lại hết, 0 mất. Chỉ bỏ khi đĩa vượt `REQUEST_LOG_SPOOL_MAX_MB` (`dropped_kafka`) hoặc bộ đệm RAM đầy (`dropped_buffer`). Kết luận của AI nằm chờ trên Kafka, Kafka lên lại thì consumer xử lý tiếp. Không cần làm gì trên server.
+- **Postgres chết hoặc chậm:** writer nhật ký và consumer kết luận dừng ở lô hiện tại và thử lại (backoff tới 30 s), offset chưa commit nên không mất; `vsf_request_log_rows_total{result="db_error"}` tăng. Đường check dùng pool riêng nên không bị writer chiếm kết nối.
+- **Metric nên cảnh báo:** `dropped_*` tăng liên tục (Kafka không nhận, hoặc bộ đệm quá nhỏ so với tải); consumer lag của group `vsf-request-log` và `vsf-ai-verdicts` tăng mãi (xem bằng `kafka-consumer-groups.sh --describe`); `vsf_kafka_ai_total{event="verdict_bad_token"}` tăng (AI gửi sai token: lỗi tích hợp hoặc bị giả mạo); `verdict_key_unusable` (key của AI bị thu hồi/hết hạn).
+- **Cắt quyền ghi của AI ngay lập tức:** thu hồi API key `AI_KAFKA_API_KEY_ID` trên trang API keys. Lô kế tiếp trả `invalid` "ai api key is revoked" cho mọi kết luận, không ghi gì. Cấp lại: tạo key mới, đổi `AI_KAFKA_API_KEY_ID`, rolling restart.
+- **Quyền trên Kafka (production):** bật SASL/TLS và ACL: principal của bộ phận AI chỉ `Read` `url.review.requests`, `url.review.results` và `Write` `url.review.verdicts`; principal của server có quyền trên cả bốn topic và hai consumer group `vsf-request-log`, `vsf-ai-verdicts`. Bản dev trong `deploy/docker-compose.yml` không bật xác thực (chỉ nghe 127.0.0.1). Client của server **chưa** có cấu hình SASL/TLS: cần thêm trước khi lên production.
+- **Retention:** nhật ký trong Postgres giữ `REQUEST_LOG_RETENTION_DAYS` (mặc định 7) ngày lịch UTC; mỗi giờ mỗi pod tạo partition cho 2 ngày tới và xóa ngày cũ (idempotent). Trên Kafka: `check.requests` 24 h, `url.review.requests` 72 h, `verdicts`/`results` 7 ngày (đặt khi tạo topic; topic đã có thì giữ cấu hình cũ).
+- **Dung lượng:** ~195 byte mỗi dòng gồm index (đo: docs/data/kafka.txt). 100M request/ngày ≈ 20 GB/ngày, ≈ 140 GB cho 7 ngày.
+- **Tra cứu:** giá trị trong `check_requests` đã niêm phong; tìm mọi lượt check của một giá trị bằng `value_blind` (cùng cách tính với `blacklist_entries.value_blind`, match_type `exact`). `cmd/rekey`/`rotate-pepper` **không** viết lại bảng này: dòng cũ hơn lần xoay khóa không đọc được nữa và tự hết hạn sau 7 ngày.
+- **Giới hạn đã biết:** at-least-once: Kafka giao lại một lô (pod chết hoặc Kafka gián đoạn đúng lúc commit) thì nhật ký trùng vài dòng (đo: 15 dòng thừa trên 210.037 sau 40 s Kafka dừng); kết luận của AI không bị ảnh hưởng vì idempotent. Pod bị **kill -9** trong lúc Kafka đang chết thì mất các sự kiện còn trong RAM (tối đa `REQUEST_LOG_BUFFER` + bộ đệm client Kafka); tắt bình thường (SIGTERM) thì chúng rơi xuống đĩa. Thư mục spool trong thư mục tạm của máy: pod Kubernetes khởi động lại sẽ mất nếu không gắn volume. Trang "Check thử" của admin không ghi vào nhật ký (chỉ `/v1/*`).
+
