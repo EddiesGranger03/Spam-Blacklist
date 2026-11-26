@@ -126,6 +126,13 @@ type Config struct {
 	// Kafka (package aibus). KafkaBrokers rỗng = không dùng Kafka, mọi thứ chạy như trước.
 	KafkaBrokers      []string // KAFKA_BROKERS: "host:port,host:port"
 	KafkaCreateTopics bool     // KAFKA_CREATE_TOPICS (mặc định true): tạo topic còn thiếu khi khởi động
+	// Đăng nhập và mã hóa tới Kafka. APP_ENV=production bắt buộc có cả hai (xem validateKafka).
+	KafkaSASLMechanism string // KAFKA_SASL_MECHANISM: SCRAM-SHA-512 | SCRAM-SHA-256 | PLAIN | "" (không đăng nhập)
+	KafkaUsername      string // KAFKA_USERNAME
+	KafkaPassword      string // KAFKA_PASSWORD (không bao giờ ghi ra log)
+	KafkaTLS           bool   // KAFKA_TLS
+	KafkaTLSCAFile     string // KAFKA_TLS_CA_FILE: CA (PEM) ký chứng chỉ của broker; rỗng = CA của hệ điều hành
+	KafkaTLSServerName string // KAFKA_TLS_SERVER_NAME: tên trên chứng chỉ, nếu khác host trong KAFKA_BROKERS
 	// Nhật ký request: mọi lượt check được gửi vào topic check.requests SAU khi trả response, rồi ghi DB ở nền.
 	RequestLogEnabled       bool // REQUEST_LOG_ENABLED (mặc định false, cần KAFKA_BROKERS)
 	RequestLogRetentionDays int  // REQUEST_LOG_RETENTION_DAYS (mặc định 7)
@@ -244,6 +251,12 @@ func Load() (Config, error) {
 		CheckBatchWorkers: getenvInt("CHECK_BATCH_WORKERS", 0),
 
 		KafkaCreateTopics:       getenvBool("KAFKA_CREATE_TOPICS", true),
+		KafkaSASLMechanism:      strings.ToUpper(getenv("KAFKA_SASL_MECHANISM", "")),
+		KafkaUsername:           getenv("KAFKA_USERNAME", ""),
+		KafkaPassword:           getenv("KAFKA_PASSWORD", ""),
+		KafkaTLS:                getenvBool("KAFKA_TLS", false),
+		KafkaTLSCAFile:          getenv("KAFKA_TLS_CA_FILE", ""),
+		KafkaTLSServerName:      getenv("KAFKA_TLS_SERVER_NAME", ""),
 		RequestLogEnabled:       getenvBool("REQUEST_LOG_ENABLED", false),
 		RequestLogRetentionDays: getenvInt("REQUEST_LOG_RETENTION_DAYS", 7),
 		RequestLogPGMaxConns:    getenvInt("REQUEST_LOG_PG_MAX_CONNS", 2),
@@ -610,6 +623,11 @@ func (c Config) validateKafka() error {
 
 	if len(c.KafkaBrokers) == 0 && (c.RequestLogEnabled || c.AITransport == AITransportKafka) {
 		return fmt.Errorf("REQUEST_LOG_ENABLED=true hoặc AI_TRANSPORT=kafka cần KAFKA_BROKERS")
+	}
+
+	// Production: nhật ký request và kết luận của AI đi qua Kafka, nên Kafka phải có đăng nhập và TLS.
+	if c.AppEnv == "production" && len(c.KafkaBrokers) > 0 && (c.KafkaSASLMechanism == "" || !c.KafkaTLS) {
+		return fmt.Errorf("APP_ENV=production với KAFKA_BROKERS cần KAFKA_SASL_MECHANISM (+ KAFKA_USERNAME/KAFKA_PASSWORD) và KAFKA_TLS=true")
 	}
 
 	return nil

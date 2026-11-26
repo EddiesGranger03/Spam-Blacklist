@@ -253,6 +253,12 @@ entry (URL che giá trị tham số trước), kèm `value_blind` để tìm m�
 chạy, sự kiện (đã niêm phong) được ghi tạm ra đĩa (`REQUEST_LOG_SPOOL_DIR`, tối đa `REQUEST_LOG_SPOOL_MAX_MB`) và tự gửi
 lại khi Kafka lên (đo: Kafka dừng 40 s ở 3.000 rps, 210.037/210.037 lượt check vào DB, không mất). Bảng chia theo ngày (UTC); ngày quá `REQUEST_LOG_RETENTION_DAYS` bị xóa nguyên bảng mỗi giờ.
 
+**Xác thực.** Kafka bắt buộc đăng nhập (SASL/SCRAM-SHA-512) và TLS; mỗi bên một tài khoản với đúng quyền của mình
+(ACL, "không có quyền thì cấm"): `vsf-server` ghi/đọc các topic của server; `vsf-ai` **chỉ** đọc `url.review.requests`,
+`url.review.results` và ghi `url.review.verdicts`, không đọc được nhật ký request, không gửi được link giả. Bản dev
+(`deploy/docker-compose.yml` + `deploy/kafka/`) dựng sẵn tài khoản, topic và ACL; `start.bat` tự tạo mật khẩu và chứng
+chỉ dev. Có test với Kafka thật cho từng quyền (`internal/aibus/auth_test.go`).
+
 **AI qua Kafka (`AI_TRANSPORT=kafka`).** Bộ phận AI chỉ có quyền trên Kafka, không có API hay kết nối DB nào của mình.
 Khi bật, `GET /v1/ai/queue` và `POST /v1/ai/verdicts` trả **410**. Cần một API key scope `ai_write` làm danh tính
 của AI (`AI_KAFKA_API_KEY_ID`): tên key là người tạo entry (`ai:<tên>`); admin **thu hồi key là cắt quyền ghi ngay**.
@@ -416,6 +422,9 @@ go run ./cmd/bench -url http://127.0.0.1:8090 -key vsf_... -file data.csv -c 64 
 | `URL_REVIEW_TTL` / `URL_REVIEW_MAX_PENDING` | `72h` / `100000` | thời gian sống của một dòng và số dòng chưa trả lời tối đa (vượt thì bỏ dòng ít đáng ngại nhất) |
 | `URL_REVIEW_LEASE` | `15m` | một URL đã giao cho AI không giao lại trong khoảng này |
 | `KAFKA_BROKERS` | (rỗng) | `host:port,...`. Rỗng = không dùng Kafka (mọi thứ như trước) |
+| `KAFKA_SASL_MECHANISM` | (rỗng) | `SCRAM-SHA-512` (khuyến nghị), `SCRAM-SHA-256`, hoặc `PLAIN` (chỉ cùng TLS). **`APP_ENV=production` bắt buộc có**, kèm `KAFKA_TLS=true`, nếu không server từ chối khởi động |
+| `KAFKA_USERNAME` / `KAFKA_PASSWORD` | – | tài khoản Kafka của server (dev: `vsf-server`, mật khẩu do `start.bat` tạo trong `.env.local.bat`). Mật khẩu không bao giờ ghi ra log |
+| `KAFKA_TLS` / `KAFKA_TLS_CA_FILE` / `KAFKA_TLS_SERVER_NAME` | `false` / – / – | mã hóa đường truyền tới Kafka; CA (PEM) ký chứng chỉ broker (dev: `deploy/kafka/certs/ca.pem` do `go run ./cmd/devcert` tạo) |
 | `KAFKA_CREATE_TOPICS` | `true` | tạo topic còn thiếu khi khởi động (tắt khi topic do vận hành tạo). Kafka không lên thì chỉ ghi cảnh báo, server vẫn chạy |
 | `REQUEST_LOG_ENABLED` | `false` | ghi mọi mục đã check vào `check_requests` qua topic `check.requests` (cần `KAFKA_BROKERS`) |
 | `REQUEST_LOG_RETENTION_DAYS` | `7` | số ngày giữ nhật ký (1..90); xóa theo ngày |

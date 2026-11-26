@@ -135,4 +135,14 @@ vsf_request_log_rows_total{result="db_error"} 0
 vsf_request_log_rows_total{result="written"} 210052
 vsf_request_log_spool_bytes 0
 checks sent=210037 rows in check_requests=210052 duplicates=34
-spool files left: current.spool 
+spool files left: current.spool
+
+== Sau khi bật xác thực (SCRAM-SHA-512 + TLS + ACL), cùng máy, cùng lúc, xen kẽ (máy lúc này chậm hơn lúc sáng ~2 lần)
+round 1 nokafka rate=3000: p95=2.57ms p99=5.90ms   | max 10501 rps p99=8.78ms
+round 1 auth    rate=3000: p95=8.92ms p99=28.79ms  | max  9973 rps p99=9.58ms   (lần đầu sau khi bật Kafka: đỉnh, nghi do broker khởi động TLS tranh CPU, chưa chứng minh)
+round 2 nokafka rate=3000: p95=1.67ms p99=3.28ms   | max  9775 rps p99=12.96ms
+round 2 auth    rate=3000: p95=1.42ms p99=2.44ms   | max 10750 rps p99=8.61ms
+End-to-end: server (vsf-server) ghi 21/21 dòng nhật ký; ai-sim (vsf-ai) nhận link, gửi kết luận -> created -> URL bị chặn.
+Mật khẩu không xuất hiện trong log server.
+ACL (internal/aibus/auth_test.go, Kafka thật): vsf-ai bị từ chối ghi url.review.requests, check.requests, url.review.results và đọc check.requests;
+sai mật khẩu và kết nối không TLS đều bị từ chối.

@@ -20,13 +20,40 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rem Khoa ma hoa du lieu (DATA_KEY, DATA_PEPPER) nam trong file rieng, KHONG commit len git.
+if not exist "%~dp0.env.local.bat" (
+    echo.
+    echo [LOI] Thieu file .env.local.bat chua DATA_KEY va DATA_PEPPER.
+    echo       Xem muc "Ma hoa du lieu" trong README.md de tao file nay.
+    pause
+    exit /b 1
+)
+call "%~dp0.env.local.bat"
+
+rem Mat khau Kafka dev: tao ngau nhien MOT lan, luu vao .env.local.bat (khong commit).
+if not defined KAFKA_SERVER_PASSWORD (
+    echo Tao mat khau Kafka dev trong .env.local.bat...
+    powershell -NoProfile -Command "$r=[Security.Cryptography.RandomNumberGenerator]::Create(); function New-Pw { $b=New-Object byte[] 24; $r.GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') }) }; Add-Content -Encoding ascii -Path '%~dp0.env.local.bat' -Value @('', 'rem Mat khau Kafka dev (start.bat tu tao)', ('set KAFKA_SERVER_PASSWORD=' + (New-Pw)), ('set KAFKA_AI_PASSWORD=' + (New-Pw)))"
+    call "%~dp0.env.local.bat"
+)
+rem Chung chi TLS dev cho Kafka (deploy\kafka\certs, khong commit).
+if not exist "%~dp0deploy\kafka\certs\broker.pem" (
+    go run ./cmd/devcert
+    if errorlevel 1 (
+        echo [LOI] Khong tao duoc chung chi TLS cho Kafka.
+        pause
+        exit /b 1
+    )
+)
+
 echo [2/4] Bat Postgres + Redis + Kafka (du lieu duoc giu nguyen)...
 rem --wait: cho Postgres qua healthcheck (pg_isready) roi moi chay tiep. Khong cho thi server co the
 rem ket noi luc Postgres con "starting up" va thoat ngay (loi SQLSTATE 57P03).
-docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 120
+docker compose -f deploy/docker-compose.yml up -d --wait --wait-timeout 180
 if errorlevel 1 (
     echo.
-    echo [LOI] Postgres/Redis khong san sang sau 120 giay. Xem thong bao o tren.
+    echo [LOI] Postgres/Redis/Kafka khong san sang sau 180 giay. Xem thong bao o tren.
+    echo       Kafka: docker logs deploy-kafka-1
     pause
     exit /b 1
 )
@@ -55,16 +82,13 @@ rem Kafka: nhat ky request (bang check_requests, giu 7 ngay). AI van di qua HTTP
 rem va AI_KAFKA_API_KEY_ID (xem README, muc Kafka).
 set KAFKA_BROKERS=localhost:9092
 set REQUEST_LOG_ENABLED=true
+rem Kafka bat buoc dang nhap (SCRAM) + TLS. Tai khoan vsf-server chi co quyen cua server (xem deploy\kafka\start.sh).
+set KAFKA_SASL_MECHANISM=SCRAM-SHA-512
+set KAFKA_USERNAME=vsf-server
+set KAFKA_PASSWORD=%KAFKA_SERVER_PASSWORD%
+set KAFKA_TLS=true
+set KAFKA_TLS_CA_FILE=%~dp0deploy\kafka\certs\ca.pem
 
-rem Khoa ma hoa du lieu (DATA_KEY, DATA_PEPPER) nam trong file rieng, KHONG commit len git.
-if not exist "%~dp0.env.local.bat" (
-    echo.
-    echo [LOI] Thieu file .env.local.bat chua DATA_KEY va DATA_PEPPER.
-    echo       Xem muc "Ma hoa du lieu" trong README.md de tao file nay.
-    pause
-    exit /b 1
-)
-call "%~dp0.env.local.bat"
 
 echo.
 echo =====================================================

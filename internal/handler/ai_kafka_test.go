@@ -203,11 +203,11 @@ func TestRequestLogOverKafka(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	if err := aibus.EnsureTopics(ctx, bl); err != nil {
+	if err := aibus.EnsureTopics(ctx, aibus.Plain(bl...)); err != nil {
 		t.Fatal(err)
 	}
 
-	rec, err := aibus.NewRecorder(bl, kafkaTestSealer{}, 1000, aibus.SpoolConfig{Dir: t.TempDir(), MaxBytes: 1 << 20}, log)
+	rec, err := aibus.NewRecorder(aibus.Plain(bl...), kafkaTestSealer{}, 1000, aibus.SpoolConfig{Dir: t.TempDir(), MaxBytes: 1 << 20}, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestRequestLogOverKafka(t *testing.T) {
 	wg.Add(2)
 
 	go func() { defer wg.Done(); rec.Run(ctx) }()
-	go func() { defer wg.Done(); aibus.RunRequestLog(ctx, log, bl, e.a.st, 7) }()
+	go func() { defer wg.Done(); aibus.RunRequestLog(ctx, log, aibus.Plain(bl...), e.a.st, 7) }()
 
 	defer func() { cancel(); wg.Wait() }()
 

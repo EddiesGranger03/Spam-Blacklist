@@ -50,8 +50,8 @@ var topics = []topicSpec{
 }
 
 // EnsureTopics tạo các topic còn thiếu (topic đã có thì giữ nguyên). Replication theo mặc định của broker.
-func EnsureTopics(ctx context.Context, brokers []string) error {
-	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers...))
+func EnsureTopics(ctx context.Context, conn Conn) error {
+	cl, err := kgo.NewClient(conn.Opts()...)
 	if err != nil {
 		return err
 	}
@@ -79,12 +79,11 @@ func EnsureTopics(ctx context.Context, brokers []string) error {
 }
 
 // NewProducer tạo client gửi tin bền (acks=all, idempotent): kết luận và kết quả của AI, URL cần đánh giá.
-func NewProducer(brokers []string, extra ...kgo.Opt) (*kgo.Client, error) {
-	opts := []kgo.Opt{
-		kgo.SeedBrokers(brokers...),
+func NewProducer(conn Conn, extra ...kgo.Opt) (*kgo.Client, error) {
+	opts := conn.Opts(
 		kgo.ProducerBatchCompression(kgo.Lz4Compression()),
-		kgo.RecordDeliveryTimeout(30 * time.Second),
-	}
+		kgo.RecordDeliveryTimeout(30*time.Second),
+	)
 
 	return kgo.NewClient(append(opts, extra...)...)
 }
@@ -103,15 +102,14 @@ type Handler func(ctx context.Context, msgs []Message) error
 
 // Consume đọc topic theo consumer group cho tới khi ctx bị hủy, mỗi lần tối đa maxRecords tin. Offset chỉ được commit
 // sau khi handler trả nil (at-least-once). Kafka mất kết nối thì client tự nối lại; không có gì chặn đường check.
-func Consume(ctx context.Context, log *slog.Logger, brokers []string, group, topic string, maxRecords int, h Handler) {
-	cl, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
+func Consume(ctx context.Context, log *slog.Logger, conn Conn, group, topic string, maxRecords int, h Handler) {
+	cl, err := kgo.NewClient(conn.Opts(
 		kgo.ConsumerGroup(group),
 		kgo.ConsumeTopics(topic),
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(), // không đổi phân vùng giữa lúc xử lý và commit một lô
 		kgo.FetchMaxWait(500*time.Millisecond),
-	)
+	)...)
 	if err != nil {
 		log.Error("kafka consumer", "group", group, "err", err)
 		<-ctx.Done()

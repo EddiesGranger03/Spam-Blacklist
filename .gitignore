@@ -31,3 +31,6 @@ tmp/
 
 # binary tạm của scripts/multi-test.sh
 .multi-bin/
+
+# chứng chỉ TLS dev của Kafka (cmd/devcert)
+deploy/kafka/certs/

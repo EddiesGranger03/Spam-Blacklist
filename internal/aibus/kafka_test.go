@@ -47,7 +47,7 @@ func TestConsumeRetriesAndCommitsOnlyAfterSuccess(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	topic := fmt.Sprintf("test.consume.%d", time.Now().UnixNano())
 
-	cl, err := kgo.NewClient(kgo.SeedBrokers(bl...))
+	cl, err := kgo.NewClient(Plain(bl...).Opts()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestConsumeRetriesAndCommitsOnlyAfterSuccess(t *testing.T) {
 
 	go func() {
 		defer close(done)
-		Consume(run, log, bl, group, topic, 100, func(_ context.Context, m []Message) error {
+		Consume(run, log, Plain(bl...), group, topic, 100, func(_ context.Context, m []Message) error {
 			mu.Lock()
 			defer mu.Unlock()
 
@@ -121,7 +121,7 @@ func TestConsumeRetriesAndCommitsOnlyAfterSuccess(t *testing.T) {
 
 	go func() {
 		defer close(done2)
-		Consume(run2, log, bl, group, topic, 100, func(_ context.Context, m []Message) error {
+		Consume(run2, log, Plain(bl...), group, topic, 100, func(_ context.Context, m []Message) error {
 			for _, x := range m {
 				got <- string(x.Value)
 			}

@@ -71,18 +71,17 @@ type SpoolConfig struct {
 }
 
 // NewRecorder tạo Recorder; buffer là số sự kiện chờ tối đa trong RAM. Gọi Run để bắt đầu gửi, Close khi tắt.
-func NewRecorder(brokers []string, sealer Sealer, buffer int, sp SpoolConfig, log *slog.Logger) (*Recorder, error) {
+func NewRecorder(conn Conn, sealer Sealer, buffer int, sp SpoolConfig, log *slog.Logger) (*Recorder, error) {
 	// Nhật ký không cần acks=all: chờ một broker là đủ, và rẻ hơn. Bộ đệm của client có giới hạn: Kafka chết thì
 	// TryProduce báo lỗi ngay thay vì giữ RAM vô hạn.
-	cl, err := kgo.NewClient(
-		kgo.SeedBrokers(brokers...),
+	cl, err := kgo.NewClient(conn.Opts(
 		kgo.RequiredAcks(kgo.LeaderAck()),
 		kgo.DisableIdempotentWrite(),
 		kgo.ProducerBatchCompression(kgo.Lz4Compression()),
 		kgo.ProducerLinger(5*time.Millisecond),
 		kgo.MaxBufferedRecords(buffer),
 		kgo.RecordDeliveryTimeout(30*time.Second),
-	)
+	)...)
 	if err != nil {
 		return nil, err
 	}
@@ -290,13 +289,13 @@ const requestBatch = 5000
 
 // RunRequestLog đọc check.requests và ghi Postgres bằng COPY cho tới khi ctx bị hủy. Lỗi DB: lô được ghi lại sau
 // backoff, offset chưa commit nên không mất. Mỗi giờ tạo partition cho hai ngày tới và xóa ngày quá retentionDays.
-func RunRequestLog(ctx context.Context, log *slog.Logger, brokers []string, st RequestStore, retentionDays int) {
+func RunRequestLog(ctx context.Context, log *slog.Logger, conn Conn, st RequestStore, retentionDays int) {
 	go maintainPartitions(ctx, log, st, retentionDays)
 
 	written, bad, dbErr := metrics.RequestLogRows.WithLabelValues("written"), metrics.RequestLogRows.WithLabelValues("bad"),
 		metrics.RequestLogRows.WithLabelValues("db_error")
 
-	Consume(ctx, log, brokers, GroupRequestLog, TopicCheckRequests, requestBatch, func(ctx context.Context, msgs []Message) error {
+	Consume(ctx, log, conn, GroupRequestLog, TopicCheckRequests, requestBatch, func(ctx context.Context, msgs []Message) error {
 		rows := make([]store.RequestRow, 0, len(msgs))
 
 		for _, m := range msgs {

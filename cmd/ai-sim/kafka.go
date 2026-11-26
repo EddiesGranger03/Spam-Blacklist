@@ -22,7 +22,11 @@ import (
 //  3. với -in: gửi thêm kết luận cho các URL trong file (không có review_token);
 //  4. đọc url.review.results và in tổng kết; dừng sau -for hoặc khi đã nhận đủ kết quả của -in.
 //
-//	ai-sim kafka -brokers localhost:9092 [-mode M] [-model ID] [-in urls.txt] [-for 30s] [-out results.jsonl]
+//	ai-sim kafka -brokers localhost:9092 [-kafka-user vsf-ai -kafka-ca deploy/kafka/certs/ca.pem] [-mode M] [-model ID]
+//	             [-in urls.txt] [-for 30s] [-out results.jsonl]
+//
+// Đăng nhập: -kafka-user (mặc định $KAFKA_USERNAME), mật khẩu CHỈ từ $KAFKA_PASSWORD (không qua cờ: lộ trong danh sách
+// tiến trình). Có user thì mặc định SCRAM-SHA-512 + TLS.
 
 type kafkaRequest = aibus.ReviewRequest
 
@@ -52,6 +56,10 @@ func cmdKafka(ctx context.Context, args []string) error {
 	c := config{}
 	brokers := fs.String("brokers", "localhost:9092", "Kafka brokers, comma separated")
 	group := fs.String("group", "ai-sim", "consumer group for url.review.requests and url.review.results")
+	kuser := fs.String("kafka-user", os.Getenv("KAFKA_USERNAME"), "Kafka SASL user (password from $KAFKA_PASSWORD)")
+	kmech := fs.String("kafka-sasl", "SCRAM-SHA-512", "SASL mechanism when -kafka-user is set")
+	kca := fs.String("kafka-ca", os.Getenv("KAFKA_TLS_CA_FILE"), "CA file (PEM) of the broker certificate")
+	ktls := fs.Bool("kafka-tls", true, "use TLS when -kafka-user is set")
 	dur := fs.Duration("for", 30*time.Second, "stop after this long (0 = until Ctrl+C)")
 	fs.StringVar(&c.mode, "mode", "heuristic", modeList)
 	fs.StringVar(&c.model, "model", "", "model id (see run)")
@@ -113,7 +121,17 @@ func cmdKafka(ctx context.Context, args []string) error {
 		defer cancel()
 	}
 
-	sum, err := runKafka(ctx, strings.Split(*brokers, ","), *group, an, cl, c, direct, out)
+	st := aibus.Settings{Brokers: strings.Split(*brokers, ",")}
+	if *kuser != "" {
+		st.SASLMechanism, st.Username, st.Password, st.TLS, st.CAFile = *kmech, *kuser, os.Getenv("KAFKA_PASSWORD"), *ktls, *kca
+	}
+
+	conn, err := aibus.NewConn(st)
+	if err != nil {
+		return err
+	}
+
+	sum, err := runKafka(ctx, conn, *group, an, cl, c, direct, out)
 	printKafkaSummary(os.Stdout, sum)
 
 	return err
@@ -139,18 +157,18 @@ func sumMap(m map[string]int) int {
 	return n
 }
 
-func runKafka(ctx context.Context, brokers []string, group string, an *Analyzer, cl Classifier, c config, direct []string,
+func runKafka(ctx context.Context, conn aibus.Conn, group string, an *Analyzer, cl Classifier, c config, direct []string,
 	out io.Writer) (kafkaSummary, error) {
 	sum := kafkaSummary{Verdicts: map[string]int{}, Statuses: map[string]int{}}
 
-	prod, err := aibus.NewProducer(brokers)
+	prod, err := aibus.NewProducer(conn)
 	if err != nil {
 		return sum, err
 	}
 	defer prod.Close()
 
-	cons, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.ConsumerGroup(group),
-		kgo.ConsumeTopics(aibus.TopicReviewRequests, aibus.TopicReviewResults), kgo.FetchMaxWait(500*time.Millisecond))
+	cons, err := kgo.NewClient(conn.Opts(kgo.ConsumerGroup(group),
+		kgo.ConsumeTopics(aibus.TopicReviewRequests, aibus.TopicReviewResults), kgo.FetchMaxWait(500*time.Millisecond))...)
 	if err != nil {
 		return sum, err
 	}
