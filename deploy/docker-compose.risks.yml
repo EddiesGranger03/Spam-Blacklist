@@ -1,0 +1,48 @@
+# Postgres + Redis riêng cho phép đo "Kiểm chứng rủi ro" (docs/SCALE_TEST.md mục 11), bảng ~30M dòng.
+# Project riêng "vsfrisk" (cổng 5561/6395, chỉ 127.0.0.1) để không đụng stack scale (5545/6391) hay multi (5546+).
+# Dọn sạch: dừng project rồi xóa volume `vsfrisk_pgdata`.
+name: vsfrisk
+
+services:
+  postgres:
+    image: postgres:16
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - max_wal_size=4GB
+      - -c
+      - checkpoint_timeout=30min
+      - -c
+      - max_connections=200
+    environment:
+      POSTGRES_USER: vsf
+      POSTGRES_PASSWORD: vsf
+      POSTGRES_DB: vsf
+    ports:
+      - "127.0.0.1:5561:5432"
+    shm_size: 256mb
+    mem_limit: 3g
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vsf -d vsf"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7
+    ports:
+      - "127.0.0.1:6395:6379"
+    mem_limit: 256m
+
+volumes:
+  pgdata:

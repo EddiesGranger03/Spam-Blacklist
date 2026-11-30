@@ -284,6 +284,7 @@ type fakeFeed struct {
 	scanErr error // returned by BuildStatic while non-nil (after counting the scan)
 	m       *filter.Manager
 	cursor  int64
+	bits    int // fingerprint width BuildStatic uses (0 = 8)
 }
 
 type change struct {
@@ -326,7 +327,13 @@ func (f *fakeFeed) BuildStatic(ctx context.Context, _ uint64) (*filter.BinaryFus
 		k = append(k, h)
 	}
 
-	st, err := filter.BuildBinaryFuse8(filter.DedupeSorted(k))
+	bits := f.bits
+	if bits == 0 {
+		bits = filter.Width8
+	}
+
+	st, err := filter.BuildBinaryFuse(filter.DedupeSorted(k), bits)
+
 	return st, "1", int64(len(f.changes)), err
 }
 

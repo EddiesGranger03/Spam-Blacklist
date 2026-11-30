@@ -97,6 +97,10 @@ type Config struct {
 	FilterDeltaRebuildRatio float64       // FILTER_DELTA_REBUILD_RATIO, mặc định 0.7 (số phần tử delta / sức chứa thiết kế; <0 = tắt)
 	FilterRemovedRebuildMax int64         // FILTER_REMOVED_REBUILD_MAX, mặc định 1000000 hash trong removed-set (<0 = tắt)
 	FilterMinRebuildGap     time.Duration // FILTER_MIN_REBUILD_GAP, mặc định 5m: khoảng cách tối thiểu giữa hai lần dựng sớm
+	// FilterFPBits (FILTER_FP_BITS, mặc định 8): độ rộng vân tay của lớp cố định, 8 hoặc 16. 16 giảm dương giả mỗi khóa
+	// từ ~0,39% xuống ~0,0015% (URL có nhiều khóa nên lợi nhiều), gấp đôi RAM. Chỉ đặt 16 khi MỌI pod đã chạy bản code
+	// đọc được snapshot 16 bit: pod bản cũ sẽ đánh dấu snapshot đó là hỏng.
+	FilterFPBits int
 
 	RateLimitRPS int
 
@@ -232,6 +236,7 @@ func Load() (Config, error) {
 		FilterDeltaRebuildRatio: getenvFloat("FILTER_DELTA_REBUILD_RATIO", 0.7),
 		FilterRemovedRebuildMax: int64(getenvInt("FILTER_REMOVED_REBUILD_MAX", 1_000_000)),
 		FilterMinRebuildGap:     getenvDuration("FILTER_MIN_REBUILD_GAP", 5*time.Minute),
+		FilterFPBits:            getenvInt("FILTER_FP_BITS", 8),
 
 		RateLimitRPS: getenvInt("RATE_LIMIT_RPS", 100),
 
@@ -317,6 +322,9 @@ func Load() (Config, error) {
 	}
 	if err := c.validateKafka(); err != nil {
 		return c, err
+	}
+	if c.FilterFPBits != 8 && c.FilterFPBits != 16 {
+		return c, fmt.Errorf("FILTER_FP_BITS phải là 8 hoặc 16, nhận %d", c.FilterFPBits)
 	}
 	c.AuditKey = getenv("AUDIT_HMAC_KEY", "")
 	c.AuditChainShards = getenvInt("AUDIT_CHAIN_SHARDS", 1)

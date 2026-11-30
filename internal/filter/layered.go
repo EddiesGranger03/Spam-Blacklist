@@ -18,7 +18,7 @@ import (
 //
 // Re-adding a removed hash deletes it from removed (and adds it to delta). All methods are safe for concurrent use.
 type Layered struct {
-	static *BinaryFuse8
+	static *BinaryFuse
 	delta  *bloom.Filter
 
 	deltaItems atomic.Uint64
@@ -32,36 +32,52 @@ type Layered struct {
 // MinDeltaCapacity is the smallest delta Bloom size (in items).
 const MinDeltaCapacity = 1 << 20
 
+// The delta Bloom uses 16 bits and 11 hashes per item (false-positive rate ~0.05% at its capacity, ~0.003% at the 70%
+// where the leader rebuilds; 2 MB at the minimum capacity). With the 10 bits used before (~0.8% at capacity) it would
+// dominate the per-key rate once the static layer has 16-bit fingerprints.
+const (
+	deltaBitsPerItem = 16
+	deltaHashes      = 11
+)
+
 // NewLayered wraps a static filter with empty delta/removed layers. deltaCap is the number of items the delta Bloom is
 // sized for (FPR grows past it, but it never produces false negatives).
-func NewLayered(static *BinaryFuse8, deltaCap uint64) *Layered {
+func NewLayered(static *BinaryFuse, deltaCap uint64) *Layered {
 	if static == nil {
-		static = &BinaryFuse8{}
+		static = &BinaryFuse{}
 	}
 
 	if deltaCap < MinDeltaCapacity {
 		deltaCap = MinDeltaCapacity
 	}
 
-	return &Layered{static: static, delta: bloom.New(deltaCap), deltaCap: deltaCap, removed: map[uint64]struct{}{}}
+	return &Layered{static: static, delta: bloom.NewSized(deltaCap, deltaBitsPerItem, deltaHashes), deltaCap: deltaCap, removed: map[uint64]struct{}{}}
 }
 
 // DefaultDeltaCapacity sizes the delta layer at 5% of the static set (at least MinDeltaCapacity).
 func DefaultDeltaCapacity(staticItems uint64) uint64 { return max(staticItems/20, MinDeltaCapacity) }
 
 // Test reports whether h may be blacklisted (false = definitely not).
+//
+// The two lock-free layers answer first: almost every key is absent from both, so the exact removed-set (behind a lock)
+// is only consulted for the few keys they report. Looking at it first made every key of every check take the lock as
+// soon as one entry had been removed since the snapshot, which cost URL checks (many keys each) the most. The order is
+// safe with concurrent writers: Readd adds to delta before it deletes from removed, so a hash being re-added is never
+// both "not in a filter" and "no longer removed".
 func (l *Layered) Test(h uint64) bool {
+	if !l.static.Contains(h) && !l.delta.Test(h) {
+		return false
+	}
+
 	if l.removedLen.Load() > 0 {
 		l.mu.RLock()
 		_, gone := l.removed[h]
 		l.mu.RUnlock()
 
-		if gone {
-			return false
-		}
+		return !gone
 	}
 
-	return l.static.Contains(h) || l.delta.Test(h)
+	return true
 }
 
 // Add records a hash added after the snapshot.
@@ -98,7 +114,7 @@ func (l *Layered) Remove(h uint64) {
 }
 
 // Static returns the immutable layer.
-func (l *Layered) Static() *BinaryFuse8 { return l.static }
+func (l *Layered) Static() *BinaryFuse { return l.static }
 
 // Stats is a point-in-time view used for metrics/logs.
 type Stats struct {
@@ -121,7 +137,7 @@ func (l *Layered) Stats() Stats {
 }
 
 // DeltaFillRatio is items added to the delta layer divided by the capacity it was sized for. Past 1.0 its
-// false-positive rate climbs fast (4x capacity measured ~68% FPR in docs/SCALE_TEST.md 11.3), so the snapshot leader
+// false-positive rate climbs fast (4x capacity measured ~48% FPR, delta_fill_test.go), so the snapshot leader
 // rebuilds before that (see snapshot.Config.DeltaRebuildRatio).
 func (l *Layered) DeltaFillRatio() float64 {
 	if l.deltaCap == 0 {

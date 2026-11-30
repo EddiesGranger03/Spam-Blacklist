@@ -15,16 +15,20 @@ const (
 type Filter struct {
 	bits []uint64
 	m    uint64
+	k    uint64 // số hàm băm
 }
 
-// New tạo Bloom filter với số phần tử dự kiến và tỉ lệ dương giả mục tiêu.
-func New(expectedItems uint64) *Filter {
+// New tạo Bloom filter cho số phần tử dự kiến với cỡ mặc định (10 bit/phần tử, 7 hàm băm, dương giả ~0,8%).
+func New(expectedItems uint64) *Filter { return NewSized(expectedItems, bitsPerItem, numHashes) }
+
+// NewSized như New nhưng chọn số bit mỗi phần tử và số hàm băm (tối ưu khi hashes ≈ perItem × ln 2).
+func NewSized(expectedItems, perItem, hashes uint64) *Filter {
 	if expectedItems < 1024 {
 		expectedItems = 1024
 	}
 
-	words := (expectedItems*bitsPerItem + 63) / 64
-	return &Filter{bits: make([]uint64, words), m: words * 64}
+	words := (expectedItems*perItem + 63) / 64
+	return &Filter{bits: make([]uint64, words), m: words * 64, k: max(hashes, 1)}
 }
 
 // probe tính vị trí bit thứ i cho hash h (double hashing).
@@ -35,7 +39,7 @@ func (f *Filter) probe(h, i uint64) uint64 {
 
 // Add thêm một hash vào filter.
 func (f *Filter) Add(h uint64) {
-	for i := uint64(0); i < numHashes; i++ {
+	for i := uint64(0); i < f.k; i++ {
 		pos := f.probe(h, i)
 		atomic.OrUint64(&f.bits[pos>>6], 1<<(pos&63))
 	}
@@ -43,7 +47,7 @@ func (f *Filter) Add(h uint64) {
 
 // Test cho biết hash có thể có trong filter hay không (không bao giờ bỏ sót hash đã thêm).
 func (f *Filter) Test(h uint64) bool {
-	for i := uint64(0); i < numHashes; i++ {
+	for i := uint64(0); i < f.k; i++ {
 		pos := f.probe(h, i)
 		if atomic.LoadUint64(&f.bits[pos>>6])&(1<<(pos&63)) == 0 {
 			return false

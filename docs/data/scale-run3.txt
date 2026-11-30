@@ -1,0 +1,22 @@
+=== RUN   TestScaleStartup
+    startup_test.go:72: table: 9800250 BLACKLIST rows (+ whitelist) in blacklist_entries
+    startup_test.go:90: FULL REBUILD : ready in 10.274s  items=9800250  filter=11.8 MB  Go peak above baseline=401.5 MB  blacklist_entries: 1041 queries, 10000517 rows read
+    startup_test.go:92: full-rebuild: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    startup_test.go:113: LEADER BUILD : ready in 10.799s (scan+build+save)  snapshot #11 = 10.5 MB  Go peak above baseline=44.8 MB  blacklist_entries: 1041 queries, 10000517 rows read
+    startup_test.go:129: FROM SNAPSHOT: ready in 137ms  items=9800250  snapshot id=11  Go peak above baseline=0.0 MB  blacklist_entries: 0 queries, 0 rows read
+    startup_test.go:136: from-snapshot: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    startup_test.go:150: already exists
+--- FAIL: TestScaleStartup (38.70s)
+=== RUN   TestScaleRollingDeploy
+    startup_test.go:236:   pod-1: ready after 12.372s  leader=true  snapshot id=12 items=9800250
+    startup_test.go:236:   pod-2: ready after 12.654s  leader=false  snapshot id=12 items=9800250
+    startup_test.go:236:   pod-3: ready after 12.616s  leader=false  snapshot id=12 items=9800250
+    startup_test.go:240: NO SNAPSHOT (cold deploy): all 3 ready in 12.716s; blacklist_entries: 1041 queries, 10000517 rows read (table has 9800250 BLACKLIST rows)
+    startup_test.go:236:   pod-1: ready after 167ms  leader=false  snapshot id=12 items=9800250
+    startup_test.go:236:   pod-2: ready after 221ms  leader=false  snapshot id=12 items=9800250
+    startup_test.go:236:   pod-3: ready after 196ms  leader=false  snapshot id=12 items=9800250
+    startup_test.go:240: WITH SNAPSHOT (rolling restart): all 3 ready in 298ms; blacklist_entries: 0 queries, 0 rows read (table has 9800250 BLACKLIST rows)
+--- PASS: TestScaleRollingDeploy (23.03s)
+FAIL
+FAIL	vsf/internal/scaletest	61.885s
+FAIL

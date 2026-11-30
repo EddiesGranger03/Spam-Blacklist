@@ -1,0 +1,5 @@
+== waiting for all nodes to be ready
+  PASS - server-a (http://127.0.0.1:8201) ready after 4ms
+  PASS - server-b (http://127.0.0.1:8202) ready after 1ms
+  PASS - server-c (http://127.0.0.1:8203) ready after 1ms
+== propagation: write on server-a -> read on every other node (real HTTP, real Redis Pub/Sub)

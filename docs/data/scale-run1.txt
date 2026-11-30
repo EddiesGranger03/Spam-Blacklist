@@ -1,0 +1,65 @@
+=== RUN   TestChaosLeaderKilledMidSnapshotWrite
+    chaos_test.go:235: built base snapshot #2 in 12.187s
+    chaos_test.go:267: killed 1 writer backend(s) between chunk 1 and chunk 2
+    chaos_test.go:277: Save returned: FATAL: terminating connection due to administrator command (SQLSTATE 57P01)
+    chaos_test.go:283: after kill: filter_snapshots rows=1 (incomplete=0), orphan chunks=0
+    chaos_test.go:304: pod after the kill: ready in 156ms from snapshot #2 (rows read from blacklist_entries: 0)
+    chaos_test.go:311: after-kill: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+--- PASS: TestChaosLeaderKilledMidSnapshotWrite (20.86s)
+=== RUN   TestChaosLeaderLockFailover
+    chaos_test.go:347: A's session killed; B took the lock after 0s (first TryAcquire after the kill; production polls every FILTER_SNAPSHOT_POLL)
+--- PASS: TestChaosLeaderLockFailover (0.06s)
+=== RUN   TestChaosCorruptSnapshotFallsBack
+    chaos_test.go:366: built base snapshot #4 in 12.335s
+=== RUN   TestChaosCorruptSnapshotFallsBack/flipped_byte_inside_the_filter_payload
+    chaos_test.go:387: LoadNewer on the corrupt snapshot: installed=false err=snapshot 4: snapshot: checksum mismatch
+    chaos_test.go:425:   pod-1 ready after 13.628s using snapshot #5
+    chaos_test.go:425:   pod-2 ready after 13.833s using snapshot #5
+    chaos_test.go:432: fallback: both ready in 15.436s; one full scan = 1041 queries, 10000517 rows
+    chaos_test.go:433: pod-1: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    chaos_test.go:441: built base snapshot #6 in 11.439s
+=== RUN   TestChaosCorruptSnapshotFallsBack/last_chunk_missing_(truncated)
+    chaos_test.go:387: LoadNewer on the corrupt snapshot: installed=false err=snapshot 6: snapshot: payload: snapshot 6: chunk 2 missing (pruned while loading?)
+    chaos_test.go:425:   pod-1 ready after 14.335s using snapshot #7
+    chaos_test.go:425:   pod-2 ready after 13.978s using snapshot #7
+    chaos_test.go:432: fallback: both ready in 15.958s; one full scan = 1041 queries, 10000517 rows
+    chaos_test.go:433: pod-1: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    chaos_test.go:441: built base snapshot #8 in 11.719s
+=== RUN   TestChaosCorruptSnapshotFallsBack/metadata_checksum_does_not_match_file
+    chaos_test.go:387: LoadNewer on the corrupt snapshot: installed=false err=snapshot 8: snapshot: checksum mismatch (meta)
+    chaos_test.go:425:   pod-1 ready after 13.579s using snapshot #9
+    chaos_test.go:425:   pod-2 ready after 13.85s using snapshot #9
+    chaos_test.go:432: fallback: both ready in 15.469s; one full scan = 1041 queries, 10000517 rows
+    chaos_test.go:433: pod-1: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    chaos_test.go:441: built base snapshot #10 in 11.775s
+--- PASS: TestChaosCorruptSnapshotFallsBack (109.81s)
+    --- PASS: TestChaosCorruptSnapshotFallsBack/flipped_byte_inside_the_filter_payload (31.10s)
+    --- PASS: TestChaosCorruptSnapshotFallsBack/last_chunk_missing_(truncated) (32.34s)
+    --- PASS: TestChaosCorruptSnapshotFallsBack/metadata_checksum_does_not_match_file (32.12s)
+=== RUN   TestChaosPubSubLatency
+--- FAIL: TestChaosPubSubLatency (4.79s)
+panic: invalid input: phone "095108899149" is not a possible number [recovered, repanicked]
+
+goroutine 361 [running]:
+testing.tRunner.func1.2({0x7ff711463c78, 0x3e00f9420540})
+	C:/Users/Lenovo/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/src/testing/testing.go:2125 +0x239
+testing.tRunner.func1()
+	C:/Users/Lenovo/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/src/testing/testing.go:2128 +0x329
+panic({0x7ff711463c78?, 0x3e00f9420540?})
+	C:/Users/Lenovo/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/src/runtime/panic.go:859 +0x125
+vsf/internal/scaletest.phone({0x7ff710ca675a, 0x4})
+	C:/Users/Lenovo/Desktop/VSF/.claude/worktrees/scale-test-docs-45e59d/internal/scaletest/chaos_test.go:65 +0x1bf
+vsf/internal/scaletest.createUnique({_, _}, _, {_, _}, {_, _})
+	C:/Users/Lenovo/Desktop/VSF/.claude/worktrees/scale-test-docs-45e59d/internal/scaletest/chaos_test.go:81 +0xe7
+vsf/internal/scaletest.TestChaosPubSubLatency.func3()
+	C:/Users/Lenovo/Desktop/VSF/.claude/worktrees/scale-test-docs-45e59d/internal/scaletest/chaos_test.go:499 +0xb5
+vsf/internal/scaletest.TestChaosPubSubLatency.func2({0x7ff710ca739d, 0x6}, 0x3e00f91c1e20, 0x3e00f91c1e08, 0x3e00f91c1cd8)
+	C:/Users/Lenovo/Desktop/VSF/.claude/worktrees/scale-test-docs-45e59d/internal/scaletest/chaos_test.go:481 +0x78
+vsf/internal/scaletest.TestChaosPubSubLatency(0x3e00f9080c00)
+	C:/Users/Lenovo/Desktop/VSF/.claude/worktrees/scale-test-docs-45e59d/internal/scaletest/chaos_test.go:499 +0x64c
+testing.tRunner(0x3e00f9080c00, 0x7ff711624ed0)
+	C:/Users/Lenovo/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	C:/Users/Lenovo/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.4.windows-amd64/src/testing/testing.go:2260 +0x4b4
+FAIL	vsf/internal/scaletest	135.668s
+FAIL

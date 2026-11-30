@@ -1,0 +1,67 @@
+=== RUN   TestChaosLeaderKilledMidSnapshotWrite
+    chaos_test.go:235: built base snapshot #16 in 11.883s
+    chaos_test.go:267: killed 1 writer backend(s) between chunk 1 and chunk 2
+    chaos_test.go:277: Save returned: FATAL: terminating connection due to administrator command (SQLSTATE 57P01)
+    chaos_test.go:283: after kill: filter_snapshots rows=1 (incomplete=0), orphan chunks=0
+    chaos_test.go:304: pod after the kill: ready in 93ms from snapshot #16 (rows read from blacklist_entries: 0)
+    chaos_test.go:311: after-kill: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+--- PASS: TestChaosLeaderKilledMidSnapshotWrite (22.18s)
+=== RUN   TestChaosCorruptSnapshotFallsBack
+    chaos_test.go:366: built base snapshot #18 in 11.547s
+=== RUN   TestChaosCorruptSnapshotFallsBack/flipped_byte_inside_the_filter_payload
+    chaos_test.go:387: LoadNewer on the corrupt snapshot: installed=false err=snapshot 18: snapshot: checksum mismatch
+    chaos_test.go:425:   pod-1 ready after 10.857s using snapshot #19
+    chaos_test.go:425:   pod-2 ready after 11.023s using snapshot #19
+    chaos_test.go:432: fallback: both ready in 12.625s; one full scan = 1041 queries, 10000016 rows
+    chaos_test.go:433: pod-1: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+    chaos_test.go:441: built base snapshot #20 in 12.429s
+=== RUN   TestChaosCorruptSnapshotFallsBack/last_chunk_missing_(truncated)
+    chaos_test.go:387: LoadNewer on the corrupt snapshot: installed=false err=snapshot 20: snapshot: corrupt: snapshot: payload: snapshot: corrupt: snapshot 20 chunk 2 missing (truncated, or pruned while loading)
+    chaos_test.go:425:   pod-1 ready after 11.449s using snapshot #21
+    chaos_test.go:425:   pod-2 ready after 11.763s using snapshot #21
+    chaos_test.go:432: fallback: both ready in 13.369s; one full scan = 1041 queries, 10000016 rows
+    chaos_test.go:433: pod-1: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+    chaos_test.go:441: built base snapshot #22 in 10.564s
+=== RUN   TestChaosCorruptSnapshotFallsBack/metadata_checksum_does_not_match_file
+    chaos_test.go:387: LoadNewer on the corrupt snapshot: installed=false err=snapshot 22: snapshot: checksum mismatch (meta)
+    chaos_test.go:425:   pod-1 ready after 10.993s using snapshot #23
+    chaos_test.go:425:   pod-2 ready after 10.806s using snapshot #23
+    chaos_test.go:432: fallback: both ready in 12.599s; one full scan = 1041 queries, 10000016 rows
+    chaos_test.go:433: pod-1: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+    chaos_test.go:441: built base snapshot #24 in 11.636s
+--- PASS: TestChaosCorruptSnapshotFallsBack (100.56s)
+    --- PASS: TestChaosCorruptSnapshotFallsBack/flipped_byte_inside_the_filter_payload (30.29s)
+    --- PASS: TestChaosCorruptSnapshotFallsBack/last_chunk_missing_(truncated) (28.33s)
+    --- PASS: TestChaosCorruptSnapshotFallsBack/metadata_checksum_does_not_match_file (28.92s)
+=== RUN   TestChaosSaveFailureRescanLoop
+    chaos_test.go:758: SAVE ALWAYS FAILS, 45s of Bootstrap: 1041 queries, 10000016 rows read from blacklist_entries = 1.0 full scans of the table; pod ready=false; status={Leader:true SnapshotID:0 CursorXID: CursorSeq:0 SnapshotAt:0001-01-01 00:00:00 +0000 UTC Interval:1h0m0s LastBuildOK:2026-11-16 10:45:32.4215756 +0700 +07 m=+136.108057001 LastSaveOK:0001-01-01 00:00:00 +0000 UTC BuildFailures:0 SaveFailures:4 InstallFailures:0 Consecutive:4 NextAttempt:2026-11-16 10:46:40.315411352 +0700 +07 m=+204.001892753 PendingSave:true Fallbacks:0 CorruptMarked:0 RebuildRequests:0 RebuildServed:0}
+--- PASS: TestChaosSaveFailureRescanLoop (49.68s)
+=== RUN   TestChaosCorruptSnapshotWithLiveLeader
+    chaos_test.go:812: CORRUPT SNAPSHOT #25 + LIVE LEADER (rebuild interval 25s): new pod became ready 10.8s after the corruption, using snapshot #26 (status {Leader:true SnapshotID:26 CursorXID:4699 CursorSeq:4054 SnapshotAt:2026-11-16 10:46:31.6637554 +0700 +07 m=+195.350236801 Interval:25s LastBuildOK:2026-11-16 10:46:31.4853382 +0700 +07 m=+195.171819601 LastSaveOK:2026-11-16 10:46:31.6583989 +0700 +07 m=+195.344880301 BuildFailures:0 SaveFailures:0 InstallFailures:0 Consecutive:0 NextAttempt:0001-01-01 00:00:00 +0000 UTC PendingSave:false Fallbacks:0 CorruptMarked:0 RebuildRequests:0 RebuildServed:1})
+--- PASS: TestChaosCorruptSnapshotWithLiveLeader (23.10s)
+=== RUN   TestChaosCorruptNewestFallsBackToOlder
+    chaos_test.go:871: F2: newest #28 corrupt, older #27 good: pod ready in 178ms from snapshot #27; blacklist_entries: 0 queries, 0 rows; flagged=true; status={Leader:true SnapshotID:27 CursorXID:4699 CursorSeq:4054 SnapshotAt:2026-11-16 10:46:42.719795 +0700 +07 Interval:24h0m0s LastBuildOK:0001-01-01 00:00:00 +0000 UTC LastSaveOK:0001-01-01 00:00:00 +0000 UTC BuildFailures:0 SaveFailures:0 InstallFailures:0 Consecutive:0 NextAttempt:0001-01-01 00:00:00 +0000 UTC PendingSave:false Fallbacks:1 CorruptMarked:1 RebuildRequests:0 RebuildServed:0}
+    chaos_test.go:878: after-corruption: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+--- PASS: TestChaosCorruptNewestFallsBackToOlder (28.14s)
+=== RUN   TestScaleStartup
+    startup_test.go:72: table: 9800000 BLACKLIST rows (+ whitelist) in blacklist_entries
+    startup_test.go:90: FULL REBUILD : ready in 8.87s  items=9800000  filter=11.8 MB  Go peak above baseline=393.3 MB  blacklist_entries: 1041 queries, 10000016 rows read
+    startup_test.go:92: full-rebuild: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+    startup_test.go:113: LEADER BUILD : ready in 10.876s (scan+build+save)  snapshot #30 = 10.5 MB  Go peak above baseline=435.9 MB  blacklist_entries: 1041 queries, 10000016 rows read
+    startup_test.go:129: FROM SNAPSHOT: ready in 94ms  items=9800000  snapshot id=30  Go peak above baseline=43.4 MB  blacklist_entries: 0 queries, 0 rows read
+    startup_test.go:136: from-snapshot: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (1 false positives)
+    startup_test.go:185: SNAPSHOT+REPLAY: ready in 110ms after 1250 change_log rows written since the snapshot cursor; blacklist_entries: 0 queries, 0 rows read
+    startup_test.go:196: replay verified on 500 keys
+--- PASS: TestScaleStartup (45.78s)
+=== RUN   TestScaleRollingDeploy
+    startup_test.go:242:   pod-1: ready after 11.031s  leader=true  snapshot id=31 items=9800000
+    startup_test.go:242:   pod-2: ready after 11.293s  leader=false  snapshot id=31 items=9800000
+    startup_test.go:242:   pod-3: ready after 11.015s  leader=false  snapshot id=31 items=9800000
+    startup_test.go:246: NO SNAPSHOT (cold deploy): all 3 ready in 11.344s; blacklist_entries: 1041 queries, 10000016 rows read (table has 9800000 BLACKLIST rows)
+    startup_test.go:242:   pod-1: ready after 91ms  leader=false  snapshot id=31 items=9800000
+    startup_test.go:242:   pod-2: ready after 98ms  leader=false  snapshot id=31 items=9800000
+    startup_test.go:242:   pod-3: ready after 96ms  leader=false  snapshot id=31 items=9800000
+    startup_test.go:246: WITH SNAPSHOT (rolling restart): all 3 ready in 197ms; blacklist_entries: 0 queries, 0 rows read (table has 9800000 BLACKLIST rows)
+--- PASS: TestScaleRollingDeploy (19.12s)
+PASS
+ok  	vsf/internal/scaletest	288.746s

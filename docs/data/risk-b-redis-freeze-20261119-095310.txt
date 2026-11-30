@@ -1,0 +1,13 @@
+before freeze: reader vsf_sync_subscribed=1
+  [baseline] write=5ms visible-at-reader=7ms
+  [baseline] write=3ms visible-at-reader=6ms
+  [baseline] write=3ms visible-at-reader=5ms
+  [baseline] write=3ms visible-at-reader=4ms
+  [baseline] write=3ms visible-at-reader=6ms
+redis FROZEN (docker pause) at t=0 (09:53:45.885)
+redis UNPAUSED at t=1m37.538s
+reader detected loss of Pub/Sub (subscribed=0) after: 10.044s (0 = never)
+writes during freeze: write latency n=1 p50=5.0054s p90=5.0054s p99=5.0054s max=5.0054s ; write failures=0
+visibility at reader during freeze (write->check true): n=1 p50=0s p90=0s p99=0s max=0s
+reader re-subscribed after unpause: 2.789s ; vsf_sync_fallback_total 1 -> 2
+visibility after recovery: n=10 p50=6.2ms p90=11ms p99=11ms max=11ms

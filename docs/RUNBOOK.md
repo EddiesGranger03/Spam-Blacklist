@@ -21,8 +21,9 @@ Dành cho người trực vận hành. Cơ chế được mô tả ở [LUONG_VA
 | `FILTER_SCAN_PAUSE` | `2ms` | Nghỉ giữa các trang để không đè Postgres khi quét. Tăng khi DB đang chịu tải; đặt `0` khi rebuild thủ công lúc ít tải |
 | `FILTER_RETRY_BASE` | `5s` | Chờ bao lâu sau lần dựng/lưu snapshot lỗi đầu tiên; gấp đôi mỗi lần lỗi liên tiếp, có jitter (50% đến 100% giá trị tính được) |
 | `FILTER_RETRY_MAX` | `10m` | Trần của thời gian chờ đó (jitter không bao giờ vượt trần) |
-| `FILTER_DELTA_REBUILD_RATIO` | `0.7` | F10: leader dựng snapshot **sớm** khi số hash thêm sau snapshot ≥ tỉ lệ này × sức chứa delta (sức chứa = 5% số phần tử static, tối thiểu 1.048.576). Vượt 1,0 thì FPR delta tăng vọt (4× sức chứa đo được FPR 68%). Số âm = tắt |
-| `FILTER_REMOVED_REBUILD_MAX` | `1000000` | F10: ... hoặc khi removed-set (map chính xác, ~24 đến 48 B/hash, mọi `Test` phải lấy read-lock khi nó khác rỗng) chứa từng này hash (~48 MB/pod). Số âm = tắt |
+| `FILTER_DELTA_REBUILD_RATIO` | `0.7` | F10: leader dựng snapshot **sớm** khi số hash thêm sau snapshot ≥ tỉ lệ này × sức chứa delta (sức chứa = 5% số phần tử static, tối thiểu 1.048.576). Vượt 1,0 thì FPR delta tăng vọt (4× sức chứa đo được FPR 48%). Số âm = tắt |
+| `FILTER_REMOVED_REBUILD_MAX` | `1000000` | F10: ... hoặc khi removed-set (map chính xác, ~24 đến 48 B/hash, khi nó khác rỗng, `Test` lấy read-lock cho các khóa mà bộ lọc báo "có thể có") chứa từng này hash (~48 MB/pod). Số âm = tắt |
+| `FILTER_FP_BITS` | `8` | độ rộng vân tay của lớp cố định: `8` (~9 bit/entry, dương giả ~0,39% mỗi khóa) hoặc `16` (~18 bit/entry, ~0,0015%). Một URL tra nhiều khóa nên `16` giảm URL sạch phải xuống DB từ ~2,4% còn ~0,01–0,02%. Cách bật: mục 17. |
 | `FILTER_MIN_REBUILD_GAP` | `5m` | F10: khoảng cách tối thiểu giữa lần snapshot trước và một lần dựng sớm, để import dài không làm leader quét bảng liên tục. Dựng sớm vẫn tuân backoff `FILTER_RETRY_*` |
 | `SAFETY_POLL_INTERVAL` | `30s` | Khi đang subscribe Redis: poll `change_log` thưa chừng này, chỉ để bắt message bị mất. **Đây là cận trên độ trễ khi mất message** |
 | `POLL_INTERVAL` | `1s` | Poll nhanh khi KHÔNG có Redis (không cấu hình hoặc đang mất). **Đây là cận trên độ trễ khi mất Redis** |
@@ -375,4 +376,20 @@ Thiết kế: README, mục "Kafka: nhật ký request và kênh trao đổi v�
 - **Dung lượng:** ~195 byte mỗi dòng gồm index (đo: docs/data/kafka.txt). 100M request/ngày ≈ 20 GB/ngày, ≈ 140 GB cho 7 ngày.
 - **Tra cứu:** giá trị trong `check_requests` đã niêm phong; tìm mọi lượt check của một giá trị bằng `value_blind` (cùng cách tính với `blacklist_entries.value_blind`, match_type `exact`). `cmd/rekey`/`rotate-pepper` **không** viết lại bảng này: dòng cũ hơn lần xoay khóa không đọc được nữa và tự hết hạn sau 7 ngày.
 - **Giới hạn đã biết:** at-least-once: Kafka giao lại một lô (pod chết hoặc Kafka gián đoạn đúng lúc commit) thì nhật ký trùng vài dòng (đo: 15 dòng thừa trên 210.037 sau 40 s Kafka dừng); kết luận của AI không bị ảnh hưởng vì idempotent. Pod bị **kill -9** trong lúc Kafka đang chết thì mất các sự kiện còn trong RAM (tối đa `REQUEST_LOG_BUFFER` + bộ đệm client Kafka); tắt bình thường (SIGTERM) thì chúng rơi xuống đĩa. Thư mục spool trong thư mục tạm của máy: pod Kubernetes khởi động lại sẽ mất nếu không gắn volume. Trang "Check thử" của admin không ghi vào nhật ký (chỉ `/v1/*`).
+
+
+## 17. Bộ lọc 16 bit cho URL (`FILTER_FP_BITS`)
+
+Số đo: docs/data/bloom-url.txt. Vì sao: dương giả tính theo **khóa**, mà một URL tra nhiều khóa (domain, từng tầng path).
+
+**Bật theo 2 bước, đúng thứ tự.** Pod chạy bản code cũ không biết snapshot 16 bit và sẽ **đánh dấu nó là hỏng**.
+
+1. Deploy bản code mới cho **mọi** pod, giữ `FILTER_FP_BITS=8` (mặc định). Kiểm tra mọi pod đã là bản mới.
+2. Đặt `FILTER_FP_BITS=16` rồi rolling restart. Pod khởi động vẫn nạp snapshot 8 bit đang có (check không gián đoạn); leader thấy độ rộng khác cấu hình thì dựng snapshot 16 bit sau `FILTER_MIN_REBUILD_GAP`, mọi pod tự nạp. Theo dõi `vsf_filter_fingerprint_bits` = 16 trên mọi pod.
+
+- **Chi phí:** RAM và dung lượng snapshot trong Postgres gấp đôi lớp cố định (đo 10M khóa: 11,3 → 22,5 MB; 100M entry ước tính ~113 → ~225 MB mỗi pod). Thời gian dựng gần như không đổi.
+- **Quay lại 8 bit:** đặt `FILTER_FP_BITS=8`, rolling restart; leader dựng lại 8 bit.
+- **Quay lại bản code cũ:** đặt `8` trước, chờ `vsf_filter_fingerprint_bits` = 8 trên mọi pod, **rồi mới** deploy bản cũ.
+- Từ bản này, snapshot có định dạng mà code không biết được **bỏ qua** (không đánh dấu hỏng) nếu checksum còn đúng, nên các lần đổi định dạng sau an toàn hơn.
+- Lớp delta (thay đổi sau snapshot) dùng 16 bit, 11 hàm băm ở cả hai chế độ (2 MB ở sức chứa tối thiểu, trước là 1,25 MB); không cần cờ vì không lưu vào snapshot.
 

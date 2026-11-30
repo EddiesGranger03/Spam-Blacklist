@@ -1,0 +1,24 @@
+=== RUN   TestChaosPubSubLatency
+    chaos_test.go:532: LATENCY create -> visible on B             n=300  p50=3.11ms    p90=4.29ms    p99=12.55ms   max=92.93ms
+    chaos_test.go:532: LATENCY BLACKLIST->WHITELIST -> gone on B  n=300  p50=4.15ms    p90=6.35ms    p99=20.89ms   max=136.99ms
+    chaos_test.go:532: LATENCY WHITELIST->BLACKLIST -> visible on B n=300  p50=3.24ms    p90=4.9ms     p99=9.62ms    max=15.75ms
+    chaos_test.go:532: LATENCY value change -> old gone & new on B n=300  p50=5.33ms    p90=7.83ms    p99=22.77ms   max=45.17ms
+    chaos_test.go:532: LATENCY (reference) write call alone (A)   n=1200  p50=3.62ms    p90=5.46ms    p99=15.72ms   max=136.07ms
+    chaos_test.go:532: LATENCY create -> visible, NO redis (poll 1s) n=20  p50=997.3ms   p90=1.00889s  p99=1.01117s  max=1.01117s
+--- PASS: TestChaosPubSubLatency (30.31s)
+=== RUN   TestChaosRedisDownAndRecover
+    chaos_test.go:601: redis UP     : write visible on B after 0s (total incl. write 14ms)
+    chaos_test.go:612: redis DOWN   : B switched to fallback polling after 0s
+redis: 2026/11/16 09:36:26 pool.go:770: redis: connection pool: failed to dial after 5 attempts: dial tcp 127.0.0.1:57971: connectex: No connection could be made because the target machine actively refused it.
+redis: 2026/11/16 09:36:27 pool.go:770: redis: connection pool: failed to dial after 5 attempts: dial tcp 127.0.0.1:57971: connectex: No connection could be made because the target machine actively refused it.
+redis: 2026/11/16 09:36:28 pool.go:770: redis: connection pool: failed to dial after 5 attempts: dial tcp 127.0.0.1:57971: connectex: No connection could be made because the target machine actively refused it.
+redis: 2026/11/16 09:36:29 pool.go:770: redis: connection pool: failed to dial after 5 attempts: dial tcp 127.0.0.1:57971: connectex: No connection could be made because the target machine actively refused it.
+    chaos_test.go:631: redis DOWN   : 5 writes on A all succeeded (slowest write call 307ms, includes the 250ms publish timeout); B converged via fallback poll: p50=752ms max=992ms (poll interval 1s)
+    chaos_test.go:643: redis BACK   : B live again after 1.97s (resubscribe backoff)
+    chaos_test.go:659: redis BACK   : propagation after recovery p50=0s p99=1.65ms
+--- PASS: TestChaosRedisDownAndRecover (10.94s)
+=== RUN   TestChaosSafetyPollCatchesLostMessage
+    chaos_test.go:711: LOST MESSAGE : B converged via safety poll (SAFETY_POLL_INTERVAL=2s): p50=1.996s max=2.003s over 8 writes (bound = interval + one query)
+--- PASS: TestChaosSafetyPollCatchesLostMessage (19.96s)
+PASS
+ok  	vsf/internal/scaletest	61.338s

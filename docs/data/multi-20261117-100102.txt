@@ -1,0 +1,5 @@
+== waiting for all nodes to be ready
+  PASS - server-a (http://127.0.0.1:8201) ready after 0s
+  PASS - server-b (http://127.0.0.1:8202) ready after 0s
+  FAIL - server-c (http://127.0.0.1:8203) ready after 5m0.07s
+exit status 1

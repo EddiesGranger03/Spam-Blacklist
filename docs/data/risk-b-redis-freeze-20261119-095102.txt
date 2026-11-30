@@ -1,0 +1,7 @@
+before freeze: reader vsf_sync_subscribed=1
+  [baseline] write=4ms visible-at-reader=6ms
+  [baseline] write=4ms visible-at-reader=6ms
+  [baseline] write=3ms visible-at-reader=5ms
+  [baseline] write=4ms visible-at-reader=6ms
+  [baseline] write=4ms visible-at-reader=6ms
+redis FROZEN (docker pause) at t=0 (09:51:38.769)

@@ -1,0 +1,93 @@
+ Image vsf-server:multi Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 620B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 372B done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for gcr.io/distroless/static-debian12:nonroot
+#3 ...
+
+#4 [auth] library/golang:pull token for registry-1.docker.io
+#4 DONE 0.0s
+
+#5 [internal] load metadata for docker.io/library/golang:1.27-alpine
+#5 ...
+
+#3 [internal] load metadata for gcr.io/distroless/static-debian12:nonroot
+#3 DONE 2.6s
+
+#5 [internal] load metadata for docker.io/library/golang:1.27-alpine
+#5 DONE 3.1s
+
+#6 [internal] load .dockerignore
+#6 transferring context: 86B done
+#6 DONE 0.0s
+
+#7 [internal] load build context
+#7 DONE 0.0s
+
+#8 [stage-1 1/2] FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+#8 resolve gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+#8 resolve gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab 0.2s done
+#8 DONE 0.2s
+
+#9 [build 1/6] FROM docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+#9 resolve docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+#9 resolve docker.io/library/golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 0.2s done
+#9 DONE 0.2s
+
+#7 [internal] load build context
+#7 transferring context: 14.42kB done
+#7 DONE 0.0s
+
+#10 [build 2/6] WORKDIR /src
+#10 CACHED
+
+#11 [build 3/6] COPY go.mod go.sum ./
+#11 CACHED
+
+#12 [build 4/6] RUN go mod download
+#12 CACHED
+
+#13 [build 5/6] COPY . .
+#13 DONE 0.1s
+
+#14 [build 6/6] RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/server ./cmd/server
+#14 DONE 14.1s
+
+#15 [stage-1 2/2] COPY --from=build /out/server /server
+#15 CACHED
+
+#16 exporting to image
+#16 exporting layers done
+#16 exporting manifest sha256:ebe36635223fe45115a257d95cac7b95e51ffa11cf0df68820e3668cbc1616a4 0.0s done
+#16 exporting config sha256:5a25105b9a265a0ef955bd1f64b94ec6e3d62122e4d7c28c1a6652fd021502d9 0.0s done
+#16 exporting attestation manifest sha256:c85a05a5e41739de875f82ee77671fbe74c8a1e5f00fd85309f79aabe3d21325
+#16 exporting attestation manifest sha256:c85a05a5e41739de875f82ee77671fbe74c8a1e5f00fd85309f79aabe3d21325 0.1s done
+#16 exporting manifest list sha256:0ad2b7a11ed92aecf85219a0dc093d9a70388bce3cbd2107fff09640249b7e28 0.1s done
+#16 naming to docker.io/library/vsf-server:multi
+#16 naming to docker.io/library/vsf-server:multi done
+#16 unpacking to docker.io/library/vsf-server:multi 0.0s done
+#16 DONE 0.3s
+
+#17 resolving provenance for metadata file
+#17 DONE 0.0s
+ Image vsf-server:multi Built 
+== waiting for all nodes to be ready
+  PASS - server-a (http://127.0.0.1:8201) ready after 0s
+  PASS - server-b (http://127.0.0.1:8202) ready after 0s
+  PASS - server-c (http://127.0.0.1:8203) ready after 0s
+== propagation: write on server-a -> read on every other node (real HTTP, real Redis Pub/Sub)
+  FAIL - status flip at server-a: 0 Put "http://127.0.0.1:8201/admin/entries/19": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+== rolling restart: restart each node in turn; probes keep hitting the nodes that stay up
+  FAIL - seed entry: 0 Post "http://127.0.0.1:8201/admin/entries": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+== kill the leader: another node must take over, a new node must start from the existing snapshot
+  note - current leader: server-a
+  FAIL - write on server-b after the kill: 401 <nil>
+
+== summary: 3 PASS, 3 FAIL
+  - current leader: server-a
+exit status 1

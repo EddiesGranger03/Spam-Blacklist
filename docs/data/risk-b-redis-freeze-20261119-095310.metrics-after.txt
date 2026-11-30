@@ -1,0 +1,38 @@
+# after
+http://127.0.0.1:8211 vsf_cache_errors_total 0
+http://127.0.0.1:8211 vsf_ratelimit_backend_errors_total 0
+http://127.0.0.1:8211 vsf_sync_fallback_total 2
+http://127.0.0.1:8211 vsf_sync_published_total{result="error"} 2
+http://127.0.0.1:8211 vsf_sync_published_total{result="ok"} 21
+http://127.0.0.1:8211 vsf_sync_subscribed 1
+http://127.0.0.1:8212 vsf_apikey_requests_total{key_id="1",status="ok"} 1.666493e+06
+http://127.0.0.1:8212 vsf_cache_errors_total 89
+http://127.0.0.1:8212 vsf_ratelimit_backend_errors_total 409
+http://127.0.0.1:8212 vsf_sync_fallback_total 2
+http://127.0.0.1:8212 vsf_sync_subscribed 1
+# server-a log (warnings)
+server-a-1  | {"time":"2026-11-19T02:51:43.992499659Z","level":"WARN","msg":"change notification publish failed; other pods will catch up via safety poll","err":"context deadline exceeded","seq_max":20003}
+server-a-1  | {"time":"2026-11-19T02:51:48.764992291Z","level":"WARN","msg":"redis pub/sub unavailable; changefeed falling back to fast polling"}
+server-a-1  | {"time":"2026-11-19T02:51:48.765022077Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:44040->172.25.0.2:6379: i/o timeout","retry_in":"1s"}
+server-a-1  | {"time":"2026-11-19T02:52:04.842523413Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:34240->172.25.0.2:6379: i/o timeout","retry_in":"2s"}
+server-a-1  | {"time":"2026-11-19T02:52:21.901292211Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:37704->172.25.0.2:6379: i/o timeout","retry_in":"4s"}
+server-a-1  | {"time":"2026-11-19T02:52:40.949307558Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:54452->172.25.0.2:6379: i/o timeout","retry_in":"8s"}
+server-a-1  | {"time":"2026-11-19T02:53:51.131171146Z","level":"WARN","msg":"change notification publish failed; other pods will catch up via safety poll","err":"context deadline exceeded","seq_max":20009}
+server-a-1  | {"time":"2026-11-19T02:53:55.880547209Z","level":"WARN","msg":"redis pub/sub unavailable; changefeed falling back to fast polling"}
+server-a-1  | {"time":"2026-11-19T02:53:55.880576278Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:37512->172.25.0.2:6379: i/o timeout","retry_in":"1s"}
+server-a-1  | {"time":"2026-11-19T02:54:11.94497133Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:48914->172.25.0.2:6379: i/o timeout","retry_in":"2s"}
+server-a-1  | {"time":"2026-11-19T02:54:29.01676076Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:59422->172.25.0.2:6379: i/o timeout","retry_in":"4s"}
+server-a-1  | {"time":"2026-11-19T02:54:48.082780204Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:39848->172.25.0.2:6379: i/o timeout","retry_in":"8s"}
+server-a-1  | {"time":"2026-11-19T02:55:11.147111908Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.4:49198->172.25.0.2:6379: i/o timeout","retry_in":"15s"}
+# server-b log (warnings)
+server-b-1  | {"time":"2026-11-19T02:51:48.765443566Z","level":"WARN","msg":"redis pub/sub unavailable; changefeed falling back to fast polling"}
+server-b-1  | {"time":"2026-11-19T02:51:48.765538135Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:48506->172.25.0.2:6379: i/o timeout","retry_in":"1s"}
+server-b-1  | {"time":"2026-11-19T02:52:04.855220201Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:40732->172.25.0.2:6379: i/o timeout","retry_in":"2s"}
+server-b-1  | {"time":"2026-11-19T02:52:21.933965303Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:47544->172.25.0.2:6379: i/o timeout","retry_in":"4s"}
+server-b-1  | {"time":"2026-11-19T02:52:40.99969447Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:58664->172.25.0.2:6379: i/o timeout","retry_in":"8s"}
+server-b-1  | {"time":"2026-11-19T02:53:55.880943277Z","level":"WARN","msg":"redis pub/sub unavailable; changefeed falling back to fast polling"}
+server-b-1  | {"time":"2026-11-19T02:53:55.880971264Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:49268->172.25.0.2:6379: i/o timeout","retry_in":"1s"}
+server-b-1  | {"time":"2026-11-19T02:54:11.939485362Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:59160->172.25.0.2:6379: i/o timeout","retry_in":"2s"}
+server-b-1  | {"time":"2026-11-19T02:54:29.021223217Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:59090->172.25.0.2:6379: i/o timeout","retry_in":"4s"}
+server-b-1  | {"time":"2026-11-19T02:54:48.090013013Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:36946->172.25.0.2:6379: i/o timeout","retry_in":"8s"}
+server-b-1  | {"time":"2026-11-19T02:55:11.138544203Z","level":"WARN","msg":"redis pub/sub subscription lost","err":"read tcp 172.25.0.5:40084->172.25.0.2:6379: i/o timeout","retry_in":"15s"}

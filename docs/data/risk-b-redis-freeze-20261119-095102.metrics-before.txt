@@ -1,0 +1,10 @@
+# before
+http://127.0.0.1:8211 vsf_cache_errors_total 0
+http://127.0.0.1:8211 vsf_ratelimit_backend_errors_total 0
+http://127.0.0.1:8211 vsf_sync_fallback_total 0
+http://127.0.0.1:8211 vsf_sync_published_total{result="ok"} 1
+http://127.0.0.1:8211 vsf_sync_subscribed 1
+http://127.0.0.1:8212 vsf_cache_errors_total 0
+http://127.0.0.1:8212 vsf_ratelimit_backend_errors_total 0
+http://127.0.0.1:8212 vsf_sync_fallback_total 0
+http://127.0.0.1:8212 vsf_sync_subscribed 1

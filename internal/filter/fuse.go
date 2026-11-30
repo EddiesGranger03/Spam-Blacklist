@@ -13,18 +13,43 @@ import (
 	"slices"
 )
 
-// BinaryFuse8 is a static, immutable binary fuse filter with 8-bit fingerprints
-// (Graf & Lemire, "Binary Fuse Filters: Fast and Smaller Than Xor Filters", 2022).
-// About 9 bits per key, false-positive rate about 1/256 (~0.39%), no false negatives.
+// BinaryFuse is a static, immutable binary fuse filter
+// (Graf & Lemire, "Binary Fuse Filters: Fast and Smaller Than Xor Filters", 2022), with 8- or 16-bit fingerprints:
+//
+//	 8 bit: about  9 bits per key, false-positive rate about 1/256    (~0.39%)
+//	16 bit: about 18 bits per key, false-positive rate about 1/65536  (~0.0015%)
+//
+// The rate matters per KEY and a URL check tests many keys (domain, path prefixes, ...), so a clean URL reaches the
+// database several times as often as a clean phone number with 8 bits. No false negatives with either width.
 // Contains is safe for concurrent use; the filter is never mutated after construction.
-type BinaryFuse8 struct {
+type BinaryFuse struct {
 	Seed               uint64
 	SegmentLength      uint32
 	SegmentLengthMask  uint32
 	SegmentCount       uint32
 	SegmentCountLength uint32
 	Items              uint64
-	Fingerprints       []uint8
+	Width              uint8    // fingerprint bits: 8 or 16 (0 = 8, the zero value)
+	Fingerprints       []uint8  // used when Width is 8
+	Wide               []uint16 // used when Width is 16
+}
+
+// BinaryFuse8 is the former name of BinaryFuse.
+type BinaryFuse8 = BinaryFuse
+
+// Fingerprint widths.
+const (
+	Width8  = 8
+	Width16 = 16
+)
+
+// Bits returns the fingerprint width of the filter (8 or 16).
+func (f *BinaryFuse) Bits() int {
+	if f != nil && f.Width == Width16 {
+		return Width16
+	}
+
+	return Width8
 }
 
 const fuseArity = 3
@@ -52,8 +77,10 @@ func splitmix64(seed *uint64) uint64 {
 
 func fingerprint(hash uint64) uint8 { return uint8(hash ^ (hash >> 32)) } // #nosec G115 -- truncation is the point
 
+func fingerprint16(hash uint64) uint16 { return uint16(hash ^ (hash >> 32)) } // #nosec G115 -- truncation is the point
+
 // positions maps a hash to its three slots; they lie in three consecutive segments, so they are always distinct.
-func (f *BinaryFuse8) positions(hash uint64) (h0, h1, h2 uint32) {
+func (f *BinaryFuse) positions(hash uint64) (h0, h1, h2 uint32) {
 	hi, _ := bits.Mul64(hash, uint64(f.SegmentCountLength))
 	h0 = uint32(hi) // #nosec G115 -- hi < SegmentCountLength (uint32)
 	h1 = h0 + f.SegmentLength
@@ -63,7 +90,7 @@ func (f *BinaryFuse8) positions(hash uint64) (h0, h1, h2 uint32) {
 	return
 }
 
-func (f *BinaryFuse8) init(size uint32) {
+func (f *BinaryFuse) init(size uint32) {
 	if size < 2 {
 		size = 2
 	}
@@ -89,28 +116,43 @@ func (f *BinaryFuse8) init(size uint32) {
 	f.SegmentLengthMask = segLen - 1
 	f.SegmentCount = segCount
 	f.SegmentCountLength = segCount * segLen
-	f.Fingerprints = make([]uint8, (segCount+fuseArity-1)*segLen)
+	f.alloc(int((segCount + fuseArity - 1) * segLen))
 }
 
+// alloc creates the fingerprint array of the filter's width.
+func (f *BinaryFuse) alloc(slots int) {
+	if f.Width == Width16 {
+		f.Wide = make([]uint16, slots)
+	} else {
+		f.Fingerprints = make([]uint8, slots)
+	}
+}
+
+func (f *BinaryFuse) slots() int { return len(f.Fingerprints) + len(f.Wide) }
+
 // Contains reports whether key may be in the set (false means definitely not).
-func (f *BinaryFuse8) Contains(key uint64) bool {
-	if f == nil || len(f.Fingerprints) == 0 {
+func (f *BinaryFuse) Contains(key uint64) bool {
+	if f == nil || f.slots() == 0 {
 		return false
 	}
 
 	hash := murmur64(key + f.Seed)
 	h0, h1, h2 := f.positions(hash)
 
+	if f.Width == Width16 {
+		return fingerprint16(hash)^f.Wide[h0]^f.Wide[h1]^f.Wide[h2] == 0
+	}
+
 	return fingerprint(hash)^f.Fingerprints[h0]^f.Fingerprints[h1]^f.Fingerprints[h2] == 0
 }
 
 // SizeBytes is the memory held by the fingerprint array.
-func (f *BinaryFuse8) SizeBytes() uint64 {
+func (f *BinaryFuse) SizeBytes() uint64 {
 	if f == nil {
 		return 0
 	}
 
-	return uint64(len(f.Fingerprints))
+	return uint64(len(f.Fingerprints)) + 2*uint64(len(f.Wide))
 }
 
 // DedupeSorted sorts keys in place and removes duplicates, returning the shortened slice.
@@ -120,15 +162,22 @@ func DedupeSorted(keys []uint64) []uint64 {
 	return slices.Compact(keys)
 }
 
-// BuildBinaryFuse8 builds a filter from UNIQUE keys (call DedupeSorted first; duplicates make
-// construction fail). keys is not modified. Construction is O(n) expected time; transient memory is about
-// 15 bytes per key on top of keys (counts, xor-hashes, queue and the peel stack).
-func BuildBinaryFuse8(keys []uint64) (*BinaryFuse8, error) {
+// BuildBinaryFuse8 builds an 8-bit filter (see BuildBinaryFuse).
+func BuildBinaryFuse8(keys []uint64) (*BinaryFuse, error) { return BuildBinaryFuse(keys, Width8) }
+
+// BuildBinaryFuse builds a filter with bits-wide fingerprints (8 or 16) from UNIQUE keys (call DedupeSorted first;
+// duplicates make construction fail). keys is not modified. Construction is O(n) expected time; transient memory is
+// about 15 bytes per key on top of keys (counts, xor-hashes, queue and the peel stack).
+func BuildBinaryFuse(keys []uint64, bits int) (*BinaryFuse, error) {
+	if bits != Width8 && bits != Width16 {
+		return nil, fmt.Errorf("binary fuse: fingerprint width must be %d or %d, got %d", Width8, Width16, bits)
+	}
+
 	if len(keys) > math.MaxUint32/2 {
 		return nil, fmt.Errorf("binary fuse: too many keys (%d)", len(keys))
 	}
 
-	f := &BinaryFuse8{Items: uint64(len(keys))}
+	f := &BinaryFuse{Items: uint64(len(keys)), Width: uint8(bits)} // #nosec G115 -- 8 or 16
 	if len(keys) == 0 {
 		return f, nil
 	}
@@ -136,7 +185,7 @@ func BuildBinaryFuse8(keys []uint64) (*BinaryFuse8, error) {
 	size := uint32(len(keys)) // #nosec G115 -- bounded above
 	f.init(size)
 
-	arrayLen := uint32(len(f.Fingerprints)) // #nosec G115 -- (segCount+2)*segLen fits uint32
+	arrayLen := uint32(f.slots()) // #nosec G115 -- (segCount+2)*segLen fits uint32
 	counts := make([]uint8, arrayLen)
 	xors := make([]uint64, arrayLen)
 	queue := make([]uint32, 0, 1024)
@@ -210,9 +259,12 @@ func BuildBinaryFuse8(keys []uint64) (*BinaryFuse8, error) {
 	for i := len(stackHash) - 1; i >= 0; i-- {
 		hash, idx := stackHash[i], stackIdx[i]
 		h0, h1, h2 := f.positions(hash)
-		v := fingerprint(hash) ^ f.Fingerprints[h0] ^ f.Fingerprints[h1] ^ f.Fingerprints[h2]
 		// idx's own (still zero) slot contributes nothing to v, so this makes the xor of all three equal the fingerprint.
-		f.Fingerprints[idx] = v
+		if f.Width == Width16 {
+			f.Wide[idx] = fingerprint16(hash) ^ f.Wide[h0] ^ f.Wide[h1] ^ f.Wide[h2]
+		} else {
+			f.Fingerprints[idx] = fingerprint(hash) ^ f.Fingerprints[h0] ^ f.Fingerprints[h1] ^ f.Fingerprints[h2]
+		}
 	}
 
 	return f, nil
@@ -220,8 +272,12 @@ func BuildBinaryFuse8(keys []uint64) (*BinaryFuse8, error) {
 
 const fuseHeaderLen = 8 + 4*4 + 8 + 8
 
-// WriteTo serialises the filter (little-endian header followed by the fingerprints).
-func (f *BinaryFuse8) WriteTo(w io.Writer) (int64, error) {
+// wideChunk: 16-bit fingerprints are encoded through a small buffer instead of one allocation of the whole array.
+const wideChunk = 32 << 10 // fingerprints
+
+// WriteTo serialises the filter (little-endian header followed by the fingerprints). The width is not part of the
+// payload: the snapshot header records it.
+func (f *BinaryFuse) WriteTo(w io.Writer) (int64, error) {
 	var hdr [fuseHeaderLen]byte
 	binary.LittleEndian.PutUint64(hdr[0:], f.Seed)
 	binary.LittleEndian.PutUint32(hdr[8:], f.SegmentLength)
@@ -229,37 +285,67 @@ func (f *BinaryFuse8) WriteTo(w io.Writer) (int64, error) {
 	binary.LittleEndian.PutUint32(hdr[16:], f.SegmentCount)
 	binary.LittleEndian.PutUint32(hdr[20:], f.SegmentCountLength)
 	binary.LittleEndian.PutUint64(hdr[24:], f.Items)
-	binary.LittleEndian.PutUint64(hdr[32:], uint64(len(f.Fingerprints)))
+	binary.LittleEndian.PutUint64(hdr[32:], uint64(f.slots())) // #nosec G115 -- a slice length is not negative
 
 	n, err := w.Write(hdr[:])
+	total := int64(n)
 	if err != nil {
-		return int64(n), err
+		return total, err
 	}
 
-	m, err := w.Write(f.Fingerprints)
-	return int64(n + m), err
+	if f.Width != Width16 {
+		m, err := w.Write(f.Fingerprints)
+		return total + int64(m), err
+	}
+
+	buf := make([]byte, 0, 2*wideChunk)
+
+	for i := 0; i < len(f.Wide); i += wideChunk {
+		buf = buf[:0]
+		for _, v := range f.Wide[i:min(i+wideChunk, len(f.Wide))] {
+			buf = binary.LittleEndian.AppendUint16(buf, v)
+		}
+
+		m, err := w.Write(buf)
+		total += int64(m)
+		if err != nil {
+			return total, err
+		}
+	}
+
+	return total, nil
 }
 
-// ReadBinaryFuse8 is the inverse of WriteTo; it validates the geometry so a corrupt input cannot cause
-// out-of-range reads in Contains.
-func ReadBinaryFuse8(r io.Reader, maxBytes uint64) (*BinaryFuse8, error) {
+// ReadBinaryFuse8 reads an 8-bit filter (see ReadBinaryFuse).
+func ReadBinaryFuse8(r io.Reader, maxBytes uint64) (*BinaryFuse, error) {
+	return ReadBinaryFuse(r, maxBytes, Width8)
+}
+
+// ReadBinaryFuse is the inverse of WriteTo for a filter of the given width; it validates the geometry so a corrupt
+// input cannot cause out-of-range reads in Contains.
+func ReadBinaryFuse(r io.Reader, maxBytes uint64, bits int) (*BinaryFuse, error) {
+	if bits != Width8 && bits != Width16 {
+		return nil, fmt.Errorf("binary fuse: fingerprint width must be %d or %d, got %d", Width8, Width16, bits)
+	}
+
 	var hdr [fuseHeaderLen]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
 
-	f := &BinaryFuse8{
+	f := &BinaryFuse{
 		Seed:               binary.LittleEndian.Uint64(hdr[0:]),
 		SegmentLength:      binary.LittleEndian.Uint32(hdr[8:]),
 		SegmentLengthMask:  binary.LittleEndian.Uint32(hdr[12:]),
 		SegmentCount:       binary.LittleEndian.Uint32(hdr[16:]),
 		SegmentCountLength: binary.LittleEndian.Uint32(hdr[20:]),
 		Items:              binary.LittleEndian.Uint64(hdr[24:]),
+		Width:              uint8(bits), // #nosec G115 -- 8 or 16
 	}
 	n := binary.LittleEndian.Uint64(hdr[32:])
 
-	if n > maxBytes {
-		return nil, fmt.Errorf("binary fuse: fingerprint array %d bytes exceeds limit %d", n, maxBytes)
+	if n > maxBytes/(uint64(bits)/8) { // #nosec G115 -- 8 or 16
+		return nil, fmt.Errorf("binary fuse: fingerprint array of %d slots exceeds the %d byte limit", n, maxBytes)
 	}
 
 	if n > 0 {
@@ -271,9 +357,27 @@ func ReadBinaryFuse8(r io.Reader, maxBytes uint64) (*BinaryFuse8, error) {
 		}
 	}
 
-	f.Fingerprints = make([]uint8, n)
-	if _, err := io.ReadFull(r, f.Fingerprints); err != nil {
-		return nil, err
+	f.alloc(int(n)) // #nosec G115 -- bounded by maxBytes
+
+	if bits == Width8 {
+		if _, err := io.ReadFull(r, f.Fingerprints); err != nil {
+			return nil, err
+		}
+
+		return f, nil
+	}
+
+	buf := make([]byte, 2*wideChunk)
+
+	for i := 0; i < len(f.Wide); i += wideChunk {
+		part := f.Wide[i:min(i+wideChunk, len(f.Wide))]
+		if _, err := io.ReadFull(r, buf[:2*len(part)]); err != nil {
+			return nil, err
+		}
+
+		for j := range part {
+			part[j] = binary.LittleEndian.Uint16(buf[2*j:])
+		}
 	}
 
 	return f, nil

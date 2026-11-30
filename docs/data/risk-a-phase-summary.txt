@@ -1,0 +1,4 @@
+during_build1  windows=13 rps med=  7621 [ 3616..10117] p50 med=2.63ms p99 med=33.0ms [14.8..98.5] worst max=1270ms
+during_build2  windows=19 rps med=  9181 [ 7444..10480] p50 med=2.21ms p99 med=21.6ms [14.0..37.3] worst max=2054ms
+after          windows= 4 rps med=  8730 [ 8222..11663] p50 med=2.23ms p99 med=10.3ms [9.8..22.0] worst max=1233ms
+baseline       windows= 3 rps med= 13436 [12746..13492] p50 med=1.68ms p99 med=10.4ms [10.0..12.2] worst max=184ms

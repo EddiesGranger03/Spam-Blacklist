@@ -1,0 +1,29 @@
+=== RUN   TestScaleBig
+store: sealed 0 entries in 86ms; audit rows scrubbed=0, hash-chained rows left untouched=0
+store: url path migration: scanned=0 changed=0 merged=0 skipped=0 in 6ms
+    big_test.go:32: seeding blacklist_entries: have 0, want 30000000
+    big_test.go:32:   seeded 2000000 / 30000000 (5s)
+    big_test.go:32:   seeded 4000000 / 30000000 (14s)
+    big_test.go:32:   seeded 6000000 / 30000000 (25s)
+    big_test.go:32:   seeded 8000000 / 30000000 (37s)
+    big_test.go:32:   seeded 10000000 / 30000000 (49s)
+    big_test.go:32:   seeded 12000000 / 30000000 (55s)
+    big_test.go:32:   seeded 14000000 / 30000000 (1m4s)
+    big_test.go:32:   seeded 16000000 / 30000000 (1m13s)
+    big_test.go:32:   seeded 18000000 / 30000000 (1m21s)
+    big_test.go:32:   seeded 20000000 / 30000000 (1m30s)
+    big_test.go:32:   seeded 22000000 / 30000000 (1m38s)
+    big_test.go:32:   seeded 24000000 / 30000000 (1m43s)
+    big_test.go:32:   seeded 26000000 / 30000000 (1m51s)
+    big_test.go:32:   seeded 28000000 / 30000000 (1m57s)
+    big_test.go:32:   seeded 30000000 / 30000000 (2m2s)
+    big_test.go:41: TABLE: 30000000 rows (29400000 BLACKLIST), 0.0 MB on disk (0 B/row incl. indexes); seed/check step took 2m52s (0 if already seeded)
+    big_test.go:62: LEADER BUILD: scan+sort+build 40.986s; Go peak above baseline 1204.4 MB (43.0 B/key); filter 31.6 MB (1.13 B/key); items=29400000; blacklist_entries: 3027 queries, 30000018 rows read
+    big_test.go:84: SNAPSHOT SAVE: #1 31.6 MB in 8 chunks, encode+save 530ms
+    big_test.go:96: FPR: 0.3925% (196237 / 50000000 probes)
+    big_test.go:113: POD FROM SNAPSHOT: ready in 552ms; Go peak above baseline 86.2 MB; resident filter 33.3 MB; items=29400000; blacklist_entries: 0 queries, 0 rows read
+    big_test.go:120: resident Go heap after load (GC'd): 36.1 MB
+    big_test.go:122: from-snapshot: verified 29488 BLACKLIST (0 missing) and 602 WHITELIST rows (2 false positives)
+--- PASS: TestScaleBig (239.38s)
+PASS
+ok  	vsf/internal/scaletest	239.544s

@@ -123,6 +123,7 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 
 	bm := filter.NewManager()
 	feed := changefeed.New(st, bm, log)
+	feed.SetFingerprintBits(cfg.FilterFPBits)
 
 	if rdb != nil {
 		st.SetChangeNotifier(changefeed.NewPublisher(rdb, cfg.SyncChannel, log))
@@ -208,6 +209,7 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 		RetryMax:    cfg.FilterRetryMax,
 		// F10: dựng snapshot sớm khi delta/removed phình
 		DeltaRebuildRatio: cfg.FilterDeltaRebuildRatio, RemovedRebuildMax: cfg.FilterRemovedRebuildMax, MinRebuildGap: cfg.FilterMinRebuildGap,
+		FingerprintBits: cfg.FilterFPBits,
 	})
 
 	st2 := syncer
@@ -216,6 +218,13 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 		{Name: "vsf_filter_snapshot_age_seconds", Help: "Age of the snapshot the served filter was built from (0 = unknown).", F: func() float64 {
 			if t := st2.Status().SnapshotAt; !t.IsZero() {
 				return time.Since(t).Seconds()
+			}
+
+			return 0
+		}},
+		{Name: "vsf_filter_fingerprint_bits", Help: "Fingerprint width of the served static filter (8 or 16, 0 = not ready).", F: func() float64 {
+			if l := bm.Current(); l != nil {
+				return float64(l.Static().Bits())
 			}
 
 			return 0

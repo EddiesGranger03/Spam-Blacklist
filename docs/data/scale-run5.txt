@@ -1,0 +1,5 @@
+=== RUN   TestChaosCorruptSnapshotWithLiveLeader
+    chaos_test.go:806: CORRUPT SNAPSHOT #14 + LIVE LEADER (rebuild interval 25s): new pod became ready 38.7s after the corruption, using snapshot #15. With the default FILTER_SNAPSHOT_INTERVAL=1h it would wait up to 1h.
+--- PASS: TestChaosCorruptSnapshotWithLiveLeader (52.08s)
+PASS
+ok  	vsf/internal/scaletest	52.274s

@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/crc64"
 	"io"
 	"time"
@@ -32,8 +33,26 @@ type Meta struct {
 // Kind identifies the filter algorithm stored in a snapshot.
 type Kind uint8
 
-// KindBinaryFuse8 is the only kind today.
-const KindBinaryFuse8 Kind = 1
+// Snapshot kinds. A pod running code that does not know a kind skips such snapshots without flagging them (see
+// ErrUnsupported); pods older than KindBinaryFuse16 would flag them corrupt, so FILTER_FP_BITS=16 is only set after
+// every pod runs code that knows it (docs/RUNBOOK.md).
+const (
+	KindBinaryFuse8  Kind = 1
+	KindBinaryFuse16 Kind = 2
+)
+
+// KindOf returns the kind a filter is stored as.
+func KindOf(f *filter.BinaryFuse) Kind {
+	if f.Bits() == filter.Width16 {
+		return KindBinaryFuse16
+	}
+
+	return KindBinaryFuse8
+}
+
+// ErrUnsupported means the snapshot is intact (its checksum matches) but of a format version or kind this code does not
+// know, e.g. written by a newer release. It is skipped, never flagged corrupt.
+var ErrUnsupported = errors.New("snapshot: unsupported format")
 
 // PlainDomain is the hash domain of a process running without a sealer (unkeyed value_hash). A keyed domain is
 // seal.Sealer.FilterDomain(), derived from DATA_PEPPER.
@@ -83,7 +102,7 @@ type Store interface {
 //	items   uint64
 //	xidLen  uint16, xid [xidLen]byte
 //	seq     int64
-//	payload (filter.BinaryFuse8.WriteTo)
+//	payload (filter.BinaryFuse.WriteTo; the fingerprint width follows from kind)
 //	crc     uint64  CRC-64/ECMA of every byte before it
 var magic = [4]byte{'V', 'S', 'F', 'F'}
 
@@ -104,7 +123,7 @@ var ErrCorrupt = errors.New("snapshot: corrupt")
 var ErrChecksum = errors.New("snapshot: checksum mismatch")
 
 // Encode writes f with the cursor header and trailing checksum, returning the checksum and size written.
-func Encode(w io.Writer, f *filter.BinaryFuse8, domain uint64, xid string, seq int64) (sum uint64, size int64, err error) {
+func Encode(w io.Writer, f *filter.BinaryFuse, domain uint64, xid string, seq int64) (sum uint64, size int64, err error) {
 	if len(xid) > maxXIDLen {
 		return 0, 0, fmt.Errorf("snapshot: xid too long")
 	}
@@ -116,7 +135,7 @@ func Encode(w io.Writer, f *filter.BinaryFuse8, domain uint64, xid string, seq i
 	var hdr bytes.Buffer
 	hdr.Write(magic[:])
 	_ = binary.Write(&hdr, binary.LittleEndian, uint16(formatVersion))
-	hdr.WriteByte(byte(KindBinaryFuse8))
+	hdr.WriteByte(byte(KindOf(f)))
 	_ = binary.Write(&hdr, binary.LittleEndian, domain)
 	_ = binary.Write(&hdr, binary.LittleEndian, f.Items)
 	_ = binary.Write(&hdr, binary.LittleEndian, uint16(len(xid))) // #nosec G115 -- bounded above
@@ -148,7 +167,7 @@ func Encode(w io.Writer, f *filter.BinaryFuse8, domain uint64, xid string, seq i
 
 // Decoded is the content of a snapshot file.
 type Decoded struct {
-	Filter    *filter.BinaryFuse8
+	Filter    *filter.BinaryFuse
 	Kind      Kind
 	Domain    uint64 // 0 for a version-1 file
 	CursorXID string
@@ -162,7 +181,7 @@ func Decode(r io.Reader) (*Decoded, error) {
 	t := &errTracker{r: r}
 
 	d, err := decode(t)
-	if err == nil || errors.Is(err, ErrChecksum) {
+	if err == nil || errors.Is(err, ErrChecksum) || errors.Is(err, ErrUnsupported) {
 		return d, err
 	}
 
@@ -214,11 +233,17 @@ func decode(r io.Reader) (*Decoded, error) {
 	}
 
 	if ver != 1 && ver != formatVersion {
-		return nil, fmt.Errorf("snapshot: unsupported version %d", ver)
+		return nil, unsupported(br, h, fmt.Sprintf("version %d", ver))
 	}
 
-	if Kind(kind) != KindBinaryFuse8 {
-		return nil, fmt.Errorf("snapshot: unsupported kind %d", kind)
+	width := filter.Width8
+
+	switch Kind(kind) {
+	case KindBinaryFuse8:
+	case KindBinaryFuse16:
+		width = filter.Width16
+	default:
+		return nil, unsupported(br, h, fmt.Sprintf("kind %d", kind))
 	}
 
 	var domain uint64
@@ -248,7 +273,7 @@ func decode(r io.Reader) (*Decoded, error) {
 		return nil, err
 	}
 
-	f, err := filter.ReadBinaryFuse8(tr, MaxFilterBytes)
+	f, err := filter.ReadBinaryFuse(tr, MaxFilterBytes, width)
 	if err != nil {
 		return nil, fmt.Errorf("snapshot: payload: %w", err)
 	}
@@ -273,6 +298,37 @@ func decode(r io.Reader) (*Decoded, error) {
 	}
 
 	return &Decoded{Filter: f, Kind: Kind(kind), Domain: domain, CursorXID: string(xid), CursorSeq: seq, Checksum: want}, nil
+}
+
+// unsupported tells an intact file of an unknown format (ErrUnsupported) from damaged bytes that merely look like one:
+// the rest is read and the trailing checksum must match. h has already seen the bytes consumed so far.
+func unsupported(br io.Reader, h hash.Hash64, what string) error {
+	buf := make([]byte, 64<<10)
+	held := make([]byte, 0, len(buf)+8) // the last 8 bytes are the checksum, not part of it
+
+	for {
+		n, err := br.Read(buf)
+		held = append(held, buf[:n]...)
+
+		if cut := len(held) - 8; cut > 0 {
+			_, _ = h.Write(held[:cut])
+			held = held[:copy(held, held[cut:])]
+		}
+
+		if err == io.EOF {
+			break
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	if len(held) != 8 || binary.LittleEndian.Uint64(held) != h.Sum64() {
+		return ErrChecksum
+	}
+
+	return fmt.Errorf("%w: %s", ErrUnsupported, what)
 }
 
 type countWriter struct {

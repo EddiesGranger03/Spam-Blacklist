@@ -1,0 +1,15 @@
+=== RUN   TestChaosSaveFailureRescanLoop
+    chaos_test.go:757: SAVE ALWAYS FAILS, 45s of Bootstrap: 4090 queries, 39298856 rows read from blacklist_entries = 3.9 full scans of the table; pod ready=false
+--- PASS: TestChaosSaveFailureRescanLoop (51.39s)
+=== RUN   TestScaleStartup
+    startup_test.go:72: table: 9800250 BLACKLIST rows (+ whitelist) in blacklist_entries
+    startup_test.go:90: FULL REBUILD : ready in 13.566s  items=9800250  filter=11.8 MB  Go peak above baseline=393.3 MB  blacklist_entries: 1041 queries, 10000517 rows read
+    startup_test.go:92: full-rebuild: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    startup_test.go:113: LEADER BUILD : ready in 12.76s (scan+build+save)  snapshot #13 = 10.5 MB  Go peak above baseline=432.8 MB  blacklist_entries: 1041 queries, 10000517 rows read
+    startup_test.go:129: FROM SNAPSHOT: ready in 171ms  items=9800250  snapshot id=13  Go peak above baseline=35.5 MB  blacklist_entries: 0 queries, 0 rows read
+    startup_test.go:136: from-snapshot: verified 9830 BLACKLIST (0 missing) and 200 WHITELIST rows (0 false positives)
+    startup_test.go:185: SNAPSHOT+REPLAY: ready in 157ms after 1250 change_log rows written since the snapshot cursor; blacklist_entries: 0 queries, 0 rows read
+    startup_test.go:196: replay verified on 500 keys
+--- PASS: TestScaleStartup (56.63s)
+PASS
+ok  	vsf/internal/scaletest	108.152s

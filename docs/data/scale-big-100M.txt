@@ -1,0 +1,25 @@
+=== RUN   TestScaleBig
+    big_test.go:32: seeding blacklist_entries: have 60000000, want 100000000
+    big_test.go:32:   seeded 62000000 / 100000000 (3s)
+    big_test.go:32:   seeded 64000000 / 100000000 (8s)
+    big_test.go:32:   seeded 66000000 / 100000000 (12s)
+    big_test.go:32:   seeded 68000000 / 100000000 (15s)
+    big_test.go:32:   seeded 70000000 / 100000000 (21s)
+    big_test.go:32:   seeded 72000000 / 100000000 (29s)
+    big_test.go:32:   seeded 74000000 / 100000000 (36s)
+    big_test.go:32:   seeded 76000000 / 100000000 (42s)
+    big_test.go:32:   seeded 78000000 / 100000000 (48s)
+    big_test.go:32:   seeded 80000000 / 100000000 (54s)
+    big_test.go:32:   seeded 82000000 / 100000000 (1m0s)
+    big_test.go:32:   seeded 84000000 / 100000000 (1m8s)
+    big_test.go:32:   seeded 86000000 / 100000000 (1m14s)
+    big_test.go:32:   seeded 88000000 / 100000000 (1m21s)
+    big_test.go:32:   seeded 90000000 / 100000000 (1m28s)
+    big_test.go:32:   seeded 92000000 / 100000000 (1m38s)
+    big_test.go:32:   seeded 94000000 / 100000000 (1m44s)
+    big_test.go:32:   seeded 96000000 / 100000000 (1m53s)
+    big_test.go:32:   seeded 98000000 / 100000000 (2m2s)
+    big_test.go:32:   seeded 100000000 / 100000000 (2m10s)
+    big_test.go:41: TABLE: 100000000 rows (98000000 BLACKLIST), 0.0 MB on disk (0 B/row incl. indexes); seed/check step took 3m45s (0 if already seeded)
+FAIL	vsf/internal/scaletest	254.218s
+FAIL

@@ -13,5 +13,12 @@ Chỉ giữ log của những con số được trích trong [SCALE_TEST.md](../
 | `import-early-rebuild.txt` | Import 1,5M có/không dựng snapshot sớm, F10 (mục 2.6) |
 | `apikey-bench.txt` | Bench 32 client × 3 server sau khi sửa F8 (mục 2.6) |
 | `url-load-100M.txt` | Tải URL 100M request/ngày: năng lực/server, 6.000 rps × 5 phút, batch, ghi AI đồng thời, bảo vệ đầu vào (mục 6) |
+| `bloom-url.txt` | Bộ lọc với URL: dương giả theo request 8/16 bit, khóa removed-set, kích thước và thời gian dựng (RUNBOOK mục 17) |
 | `kafka.txt` | Kafka: độ trễ check trước/sau, Kafka tạm dừng 40 s dưới tải, kích thước dòng nhật ký, luồng AI end-to-end (không trích trong SCALE_TEST.md) |
 | `urlrisk-tranco.txt` | Sơ loại URL trên Tranco top 1M: tỷ lệ gắn cảnh báo, tín hiệu gây ra, điểm yếu chưa sửa (không trích trong SCALE_TEST.md) |
+
+## Log cũ (chuyển từ các worktree)
+
+Các file `multi-*`, `scale-*`, `risk-*` và `scripts/risk-*.sh`, `deploy/docker-compose.risks.yml` là log và script của đợt đo
+ngày 17–19/11, trước đây chỉ nằm trong `.claude/worktrees` (thư mục bị gitignore). Số trong đó đo trên code cũ; số đang
+được trích dẫn nằm ở bảng trên.

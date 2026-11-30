@@ -46,6 +46,8 @@ var ErrRebuilding = errors.New("filter rebuild already in progress")
 
 // Feed: Cấu trúc quản lý luồng bắt sự kiện thay đổi dữ liệu (CDC) để đồng bộ vào filter 3 lớp.
 type Feed struct {
+	fpBits atomic.Int32 // độ rộng vân tay khi dựng lớp cố định (0 = 8)
+
 	src    Source
 	filter *filter.Manager
 	log    *slog.Logger
@@ -154,6 +156,9 @@ func (f *Feed) publishEpoch() {
 }
 
 
+// SetFingerprintBits chọn độ rộng vân tay (8 hoặc 16, xem filter.BinaryFuse) cho các lần dựng filter sau đó.
+func (f *Feed) SetFingerprintBits(bits int) { f.fpBits.Store(int32(bits)) } // #nosec G115 -- config chỉ nhận 8 hoặc 16
+
 // Filter trả về Manager của filter đang phục vụ.
 func (f *Feed) Filter() *filter.Manager { return f.filter }
 
@@ -166,7 +171,7 @@ func (f *Feed) Init(ctx context.Context, expectedItems uint64) error {
 // BuildStatic đọc con trỏ an toàn (Head) rồi quét mọi hash BLACKLIST và dựng lớp cố định.
 // Đọc Head TRƯỚC khi quét: mọi thay đổi <= con trỏ đã commit trước lúc quét nên đã phản ánh trong kết quả quét;
 // các thay đổi sau con trỏ được replay khi cài đặt (replay theo đúng thứ tự nên thêm/gỡ lặp lại là vô hại).
-func (f *Feed) BuildStatic(ctx context.Context, expectedItems uint64) (*filter.BinaryFuse8, string, int64, error) {
+func (f *Feed) BuildStatic(ctx context.Context, expectedItems uint64) (*filter.BinaryFuse, string, int64, error) {
 	sc, ok := f.src.(HashScanner)
 	if !ok {
 		return nil, "", 0, errors.New("changefeed: source cannot scan hashes")
@@ -184,7 +189,12 @@ func (f *Feed) BuildStatic(ctx context.Context, expectedItems uint64) (*filter.B
 
 	keys = filter.DedupeSorted(keys)
 
-	static, err := filter.BuildBinaryFuse8(keys)
+	bits := int(f.fpBits.Load())
+	if bits == 0 {
+		bits = filter.Width8
+	}
+
+	static, err := filter.BuildBinaryFuse(keys, bits)
 	if err != nil {
 		return nil, "", 0, err
 	}

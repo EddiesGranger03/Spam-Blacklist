@@ -1,0 +1,18 @@
+    filter_test.go:127: STATIC N=1000000  sort+dedupe=68ms  build=86ms  transient_peak=26.6 MB (27.9 B/key)  resident=1.1 MB (1.13 B/key)  FPR=0.3911% (195541/50000000 probes)
+    filter_test.go:130: STATIC lookups: negative=6 ns/op  positive=15 ns/op  layered(neg, empty layers)=10 ns/op
+    filter_test.go:132: SNAPSHOT file=1.1 MB  encode=2ms  decode+crc=1ms  (keys slice itself = 7.6 MB)
+    filter_test.go:166: BLOOM  N=1000000  build=34ms  peak_delta=1.2 MB  resident=1.2 MB (1.25 B/key)  FPR=0.8214% (410698/50000000 probes)  negative lookup=24 ns/op
+    filter_test.go:127: STATIC N=10000000  sort+dedupe=790ms  build=1.617s  transient_peak=264.9 MB (27.8 B/key)  resident=10.8 MB (1.13 B/key)  FPR=0.3915% (195732/50000000 probes)
+    filter_test.go:130: STATIC lookups: negative=41 ns/op  positive=65 ns/op  layered(neg, empty layers)=53 ns/op
+    filter_test.go:132: SNAPSHOT file=10.8 MB  encode=11ms  decode+crc=12ms  (keys slice itself = 76.3 MB)
+    filter_test.go:166: BLOOM  N=10000000  build=3.001s  peak_delta=12.0 MB  resident=11.9 MB (1.25 B/key)  FPR=0.8192% (409579/50000000 probes)  negative lookup=86 ns/op
+    filter_test.go:127: STATIC N=30000000  sort+dedupe=3.568s  build=6.26s  transient_peak=798.0 MB (27.9 B/key)  resident=32.2 MB (1.13 B/key)  FPR=0.3913% (195645/50000000 probes)
+    filter_test.go:130: STATIC lookups: negative=65 ns/op  positive=107 ns/op  layered(neg, empty layers)=99 ns/op
+    filter_test.go:132: SNAPSHOT file=32.2 MB  encode=34ms  decode+crc=29ms  (keys slice itself = 228.9 MB)
+    filter_test.go:166: BLOOM  N=30000000  build=13.875s  peak_delta=36.0 MB  resident=35.8 MB (1.25 B/key)  FPR=0.8282% (414116/50000000 probes)  negative lookup=95 ns/op
+--- PASS: TestScaleFilter (49.37s)
+    --- PASS: TestScaleFilter/N=1000000 (1.83s)
+    --- PASS: TestScaleFilter/N=10000000 (12.76s)
+    --- PASS: TestScaleFilter/N=30000000 (34.79s)
+PASS
+ok  	vsf/internal/scaletest	49.561s

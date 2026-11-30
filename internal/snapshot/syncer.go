@@ -22,7 +22,7 @@ type Leader interface {
 
 // Installer is the changefeed side (implemented by *changefeed.Feed).
 type Installer interface {
-	BuildStatic(ctx context.Context, expectedItems uint64) (*filter.BinaryFuse8, string, int64, error)
+	BuildStatic(ctx context.Context, expectedItems uint64) (*filter.BinaryFuse, string, int64, error)
 	Install(ctx context.Context, l *filter.Layered, src filter.Source) error
 	Filter() *filter.Manager
 }
@@ -42,6 +42,9 @@ type Config struct {
 	DeltaRebuildRatio float64       // leader rebuilds once delta fill >= this (FILTER_DELTA_REBUILD_RATIO, default 0.7; <0 disables)
 	RemovedRebuildMax int64         // ... or once the removed-set holds this many hashes (FILTER_REMOVED_REBUILD_MAX, default 1M; <0 disables)
 	MinRebuildGap     time.Duration // minimum time between two snapshots for those reasons (FILTER_MIN_REBUILD_GAP, default 5m)
+	// FingerprintBits (FILTER_FP_BITS) is the width the installer builds. When the served snapshot has another width,
+	// the leader rebuilds (after MinRebuildGap) instead of waiting for the next scheduled build. 0 = do not check.
+	FingerprintBits int
 }
 
 func (c *Config) defaults() {
@@ -91,11 +94,11 @@ func (c *Config) defaults() {
 }
 
 const (
-	// DefaultDeltaRebuildRatio: rebuild at 70% of the delta's design capacity, while its FPR is still below the design
-	// value (~1%), leaving headroom for the writes that land during the scan itself.
+	// DefaultDeltaRebuildRatio: rebuild at 70% of the delta's design capacity, while its FPR is still tiny (~0.003%),
+	// leaving headroom for the writes that land during the scan itself.
 	DefaultDeltaRebuildRatio = 0.7
 	// DefaultRemovedRebuildMax: the removed-set is an exact Go map (~48 B/entry), so 1M entries ≈ 48 MB per pod, and
-	// every Test takes its read lock while it is non-empty. A mass delete (e.g. disabling an import) beyond that is
+	// Test takes its read lock for every key the filters report while it is non-empty. A mass delete (e.g. disabling an import) beyond that is
 	// cheaper to fold into a new snapshot than to keep in RAM on every pod.
 	DefaultRemovedRebuildMax = 1_000_000
 )
@@ -128,7 +131,7 @@ type Status struct {
 
 // pendingSave is a freshly built static layer whose Save failed; it is retried without scanning the table again.
 type pendingSave struct {
-	static  *filter.BinaryFuse8
+	static  *filter.BinaryFuse
 	xid     string
 	seq     int64
 	builtAt time.Time
@@ -245,6 +248,9 @@ func (s *Syncer) LoadNewer(ctx context.Context) (bool, error) {
 		case errors.Is(err, ErrDomainMismatch):
 			// A valid snapshot of another hash domain (from before a pepper rotation): skip it, never flag it corrupt.
 			s.log.Warn("filter snapshot built under another DATA_PEPPER; skipping it", "id", id, "err", err)
+		case errors.Is(err, ErrUnsupported):
+			// Intact but written by code that knows a format this one does not: leave it for those pods.
+			s.log.Warn("filter snapshot has a format this release does not know; skipping it", "id", id, "err", err)
 		case errors.Is(err, ErrStale):
 			return false, err
 		case isCorrupt(err):
@@ -264,8 +270,8 @@ func (s *Syncer) LoadNewer(ctx context.Context) (bool, error) {
 		}
 	}
 
-	if first == nil || errors.Is(first, ErrDomainMismatch) {
-		// Nothing of our hash domain is the same as no snapshot: the leader builds one, other pods ask it to (F3).
+	if first == nil || errors.Is(first, ErrDomainMismatch) || errors.Is(first, ErrUnsupported) {
+		// Nothing we can use is the same as no snapshot: the leader builds one, other pods ask it to (F3).
 		first = ErrNoSnapshot
 	}
 
@@ -322,7 +328,7 @@ func (s *Syncer) tryLoad(ctx context.Context, id int64) error {
 	s.installed = meta.CreatedAt
 	s.mu.Unlock()
 
-	s.log.Info("filter snapshot installed", "id", meta.ID, "items", d.Filter.Items, "bytes", meta.SizeBytes,
+	s.log.Info("filter snapshot installed", "id", meta.ID, "items", d.Filter.Items, "bytes", meta.SizeBytes, "fp_bits", d.Filter.Bits(),
 		"cursor", fmt.Sprintf("%s.%d", d.CursorXID, d.CursorSeq), "took", s.now().Sub(start).String())
 
 	return nil
@@ -424,7 +430,7 @@ func (s *Syncer) BuildAndPublish(ctx context.Context) error {
 		encErr <- err
 	}()
 
-	id, err := s.store.Save(ctx, Meta{Kind: KindBinaryFuse8, Domain: s.store.Domain(), Items: pb.static.Items, CursorXID: pb.xid, CursorSeq: pb.seq}, pr)
+	id, err := s.store.Save(ctx, Meta{Kind: KindOf(pb.static), Domain: s.store.Domain(), Items: pb.static.Items, CursorXID: pb.xid, CursorSeq: pb.seq}, pr)
 	_ = pr.CloseWithError(errors.New("save finished"))
 
 	if eerr := <-encErr; eerr != nil && err == nil {
@@ -472,7 +478,7 @@ func (s *Syncer) BuildAndPublish(ctx context.Context) error {
 		s.log.Info("filter snapshots pruned", "deleted", n)
 	}
 
-	s.log.Info("filter snapshot built", "id", id, "items", pb.static.Items, "bytes", pb.static.SizeBytes(),
+	s.log.Info("filter snapshot built", "id", id, "items", pb.static.Items, "bytes", pb.static.SizeBytes(), "fp_bits", pb.static.Bits(),
 		"cursor", fmt.Sprintf("%s.%d", pb.xid, pb.seq), "took", s.now().Sub(start).String())
 
 	return nil
@@ -584,6 +590,18 @@ func (s *Syncer) underPressure() (bool, float64, int64) {
 	return full && s.now().Sub(s.lastBuilt()) >= s.cfg.MinRebuildGap, fill, removed
 }
 
+// wrongWidth reports whether the served filter was built with another fingerprint width than this pod is configured
+// for, and is at least MinRebuildGap old.
+func (s *Syncer) wrongWidth() bool {
+	if s.cfg.FingerprintBits == 0 {
+		return false
+	}
+
+	l := s.feed.Filter().Current()
+
+	return l != nil && l.Static().Bits() != s.cfg.FingerprintBits && s.now().Sub(s.lastBuilt()) >= s.cfg.MinRebuildGap
+}
+
 // Tick runs one maintenance step. The leader builds when the interval has passed, when a held build still has to be
 // saved, when the delta/removed layer is too full (F10, rate-limited by MinRebuildGap), or when some pod asked for a
 // rebuild — in each case only after the failure backoff has elapsed. Every pod then
@@ -601,7 +619,9 @@ func (s *Syncer) Tick(ctx context.Context) {
 		scheduled := s.now().Sub(s.lastBuilt()) >= s.cfg.Interval || s.hasPending() || requested
 		pressure, fill, removed := s.underPressure()
 
-		if scheduled || pressure {
+		width := s.wrongWidth()
+
+		if scheduled || pressure || width {
 			if !s.canBuild() {
 				return // backing off after a failure
 			}
@@ -613,6 +633,11 @@ func (s *Syncer) Tick(ctx context.Context) {
 				s.log.Warn("filter delta layer is filling up; building a snapshot early",
 					"delta_fill", fmt.Sprintf("%.2f", fill), "removed", removed,
 					"ratio_limit", s.cfg.DeltaRebuildRatio, "removed_limit", s.cfg.RemovedRebuildMax)
+			}
+
+			if width && !scheduled {
+				s.log.Info("filter fingerprint width differs from FILTER_FP_BITS; building a snapshot",
+					"fp_bits", s.cfg.FingerprintBits)
 			}
 
 			if requested {

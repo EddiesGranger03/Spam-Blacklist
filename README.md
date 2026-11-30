@@ -434,6 +434,7 @@ go run ./cmd/bench -url http://127.0.0.1:8090 -key vsf_... -file data.csv -c 64 
 | `REQUEST_LOG_SPOOL_MAX_MB` | `1024` | dung lượng tối đa trên đĩa (~4 triệu sự kiện, ~22 phút ở 3.000 rps). Đầy thì bỏ (`dropped_kafka`). `0` = tắt |
 | `AI_TRANSPORT` | `http` | `http`: AI dùng `/v1/ai/queue` + `/v1/ai/verdicts`. `kafka`: AI chỉ qua topic `url.review.*`, hai endpoint trả 410 |
 | `AI_KAFKA_API_KEY_ID` | – | bắt buộc khi `AI_TRANSPORT=kafka`: id của API key scope `ai_write` đại diện cho AI |
+| `FILTER_FP_BITS` | `8` | độ rộng vân tay của bộ lọc cố định: `8` hoặc `16`. `16` làm URL sạch gần như không còn xuống DB nhầm, gấp đôi RAM bộ lọc. **Chỉ đặt `16` khi mọi pod đã chạy bản code mới** (RUNBOOK mục 17) |
 | `AUDIT_CHAIN_SHARDS` | `1` | số chuỗi audit chạy song song (1..64). Đặt ≥ số transaction ghi đồng thời (ví dụ 16) để ghi không xếp hàng sau một khóa; **chỉ tăng khi mọi pod đã chạy bản có migration 010** (RUNBOOK mục 14) |
 | `CHECK_BATCH_WORKERS` | `0` (= 4 × GOMAXPROCS, tối thiểu 16) | trần **toàn pod** số mục `/v1/check/batch` chạy đồng thời. Phần dư xếp hàng (`vsf_check_batch_queued_total`) |
 | `DATA_PEPPER_OLD` | – | chỉ cho `cmd/rotate-pepper`: pepper mà dữ liệu đang lưu dưới nó, xem "Xoay DATA_PEPPER" |

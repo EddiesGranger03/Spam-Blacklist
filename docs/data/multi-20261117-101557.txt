@@ -1,0 +1,15 @@
+== waiting for all nodes to be ready
+  PASS - server-a (http://127.0.0.1:8201) ready after 0s
+  PASS - server-b (http://127.0.0.1:8202) ready after 0s
+  PASS - server-c (http://127.0.0.1:8203) ready after 0s
+== propagation: write on server-a -> read on every other node (real HTTP, real Redis Pub/Sub)
+  FAIL - status flip at server-a: 0 Put "http://127.0.0.1:8201/admin/entries/19": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+== rolling restart: restart each node in turn; probes keep hitting the nodes that stay up
+  FAIL - seed entry: 0 Post "http://127.0.0.1:8201/admin/entries": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+== kill the leader: another node must take over, a new node must start from the existing snapshot
+  note - current leader: server-a
+  FAIL - write on server-b after the kill: 401 <nil>
+
+== summary: 3 PASS, 3 FAIL
+  - current leader: server-a
+exit status 1

@@ -1,0 +1,70 @@
+Bo loc voi URL (2026-11-30, i5-13450HX, 1 may dev)
+
+== Truoc khi sua: 8 bit, URL/SDT sach phai xuong DB (1.000.000 entry)
+                 SDT    URL chi domain   URL thuong gap (6 khoa)   11 khoa   51 khoa
+delta rong       0,36%  1,11%            2,43%                     4,18%     18,05%
+delta day 70%    0,48%  1,50%            3,17%                     5,54%     23,38%
+
+== Sau khi sua (delta 16 bit / 11 ham bam o ca hai che do; benchmark BenchmarkZZAfterTest la ban sau)
+
+== 1.000.000 entry, delta rong: request sach phai xuong DB (do duoc)
+dang request                                   khoa  FP_BITS=8 FP_BITS=16
+SDT                                             1.0     0.382%     0.001%
+chi domain                                      3.0     1.142%     0.005%
+thuong gap                                      6.0     2.393%     0.013%
+link dai 6 tang + query                        11.0     4.237%     0.020%
+cuc sau (16 tang, port, %2f, 10 subdomain)     51.0    18.101%     0.075%
+
+== 1.000.000 entry, delta day 70%: request sach phai xuong DB (do duoc)
+dang request                                   khoa  FP_BITS=8 FP_BITS=16
+SDT                                             1.0     0.384%     0.003%
+chi domain                                      3.0     1.148%     0.012%
+thuong gap                                      6.0     2.402%     0.022%
+link dai 6 tang + query                        11.0     4.266%     0.050%
+cuc sau (16 tang, port, %2f, 10 subdomain)     51.0    18.194%     0.197%
+10M keys,  8 bit: build 1.049s, encode 5ms, decode 3ms, RAM 11.3 MB
+10M keys, 16 bit: build 1.067s, encode 19ms, decode 9ms, RAM 22.5 MB
+BenchmarkZZAfterTest/bits=8/keys=1/removed=0-16         	962365107	         1.182 ns/op
+BenchmarkZZAfterTest/bits=8/keys=8/removed=0-16         	131420823	        29.45 ns/op
+BenchmarkZZAfterTest/bits=8/keys=40/removed=0-16        	 5769862	       211.0 ns/op
+BenchmarkZZAfterTest/bits=8/keys=1/removed=1000-16      	210614884	         5.644 ns/op
+BenchmarkZZAfterTest/bits=8/keys=8/removed=1000-16      	29023153	        42.77 ns/op
+BenchmarkZZAfterTest/bits=8/keys=40/removed=1000-16     	 5551180	       222.4 ns/op
+BenchmarkZZAfterTest/bits=16/keys=1/removed=0-16        	201375866	         6.197 ns/op
+BenchmarkZZAfterTest/bits=16/keys=8/removed=0-16        	23637494	        49.11 ns/op
+BenchmarkZZAfterTest/bits=16/keys=40/removed=0-16       	 4896375	       251.3 ns/op
+BenchmarkZZAfterTest/bits=16/keys=1/removed=1000-16     	192691686	         6.356 ns/op
+BenchmarkZZAfterTest/bits=16/keys=8/removed=1000-16     	25075592	        48.83 ns/op
+BenchmarkZZAfterTest/bits=16/keys=40/removed=1000-16    	 4921196	       235.4 ns/op
+
+== A/B code cu va moi, chay xen ke cung may cung luc, vân tay 8 bit (do tac dong cua doi thu tu removed-set + delta lon hon)
+benchmark (trung vi 3 lan, ns/op)               cu         moi
+Layered.Test keys=1  removed=0                  4.8        5.4
+Layered.Test keys=8  removed=0                 37.3       43.0
+Layered.Test keys=40 removed=0                191.3      212.0
+Layered.Test keys=1  removed=1000             109.7        6.0
+Layered.Test keys=8  removed=1000             906.3       47.0
+Layered.Test keys=40 removed=1000            4444.0      231.7
+CheckSafe phone                             14324.0    13948.0
+CheckSafe url_short                          5857.0     5748.0
+CheckSafe url_16_levels                     10953.0     9635.0
+CheckSafe url_2048_chars                    98073.0    86661.0
+CheckSafe url_port_encoded_slash            17554.0    16042.0
+
+FPR do rieng: van tay 16 bit 0,0015% (18,4 bit/khoa); delta o 70% suc chua 0,0026% (2 MB). Delta o 4x suc chua: 48%.
+Chua do: 100.000.000 entry, nhieu may, tai HTTP voi 16 bit.
+
+== Server that, 3000 rps URL sach trong 20 s, chuyen 8 -> 16 bit theo 2 buoc (1 server, Postgres/Redis tam)
+== step 1: FILTER_FP_BITS=8 (url entries=113, fp bits=8)
+requests=60029 elapsed=20.011s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=2.0233ms p99=4.2006ms max=32.9054ms
+status=map[200:60029] blacklisted_responses=0
+8 bit: checks answered by the filter +58590 , sent to the database +1438
+listed sample: "blacklisted":true
+== step 2: restarted with FILTER_FP_BITS=16; right after start fp bits=8, sample "blacklisted":true
+switched to 16 bit after 3s, sample "blacklisted":true, corrupt flagged=0
+requests=60031 elapsed=20.01s rps=3000 concurrency=32 hit_ratio=0.00 mode=single kind=url
+latency p50=0s p95=1.5991ms p99=4.2849ms max=37.9753ms
+status=map[200:60031] blacklisted_responses=0
+16 bit: checks answered by the filter +60026 , sent to the database +0
+snapshots in db: 2:kind1:corrupt=false 3:kind2:corrupt=false

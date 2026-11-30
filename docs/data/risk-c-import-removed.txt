@@ -1,0 +1,55 @@
+=== RUN   TestRiskImportBetweenSnapshots
+    risks_test.go:146: latest snapshot holds 28619800 items
+    risks_test.go:159: pod A ready from snapshot #5 in 357ms, Go memory peak +91.2 MB
+    risks_test.go:163: BASE  static=28619800 delta_items=0 delta_cap=1430990 removed=0 filter_bytes=32.5 MB  heap=39.2 MB
+    risks_test.go:166: BASE  combined filter FPR on random hashes: 0.3905%  Test() 154 ns/op (16 goroutines)
+    risks_test.go:220: IMPORT 1000000 rows: 1m30.2s (11086 rows/s), inserted=1000000 batches=10
+    risks_test.go:239:   pod A caught up 150ms after the import returned (delta_items 0 -> 1000000 of cap 1430990 = 70% of the delta Bloom capacity), lag now 45ms
+    risks_test.go:251:   t=   0.5s delta_items=0 tail=0 feed_lag=786ms go_mem=128MB
+    risks_test.go:251:   t=   8.0s delta_items=0 tail=0 feed_lag=3285ms go_mem=128MB
+    risks_test.go:251:   t=  15.5s delta_items=0 tail=0 feed_lag=782ms go_mem=128MB
+    risks_test.go:251:   t=  23.0s delta_items=0 tail=0 feed_lag=3281ms go_mem=128MB
+    risks_test.go:251:   t=  30.5s delta_items=100000 tail=0 feed_lag=1898ms go_mem=163MB
+    risks_test.go:251:   t=  38.0s delta_items=200000 tail=0 feed_lag=4455ms go_mem=186MB
+    risks_test.go:251:   t=  45.5s delta_items=300000 tail=0 feed_lag=4059ms go_mem=180MB
+    risks_test.go:251:   t=  53.0s delta_items=400000 tail=0 feed_lag=3035ms go_mem=190MB
+    risks_test.go:251:   t=  60.5s delta_items=500000 tail=0 feed_lag=4254ms go_mem=173MB
+    risks_test.go:251:   t=  68.0s delta_items=600000 tail=0 feed_lag=4268ms go_mem=170MB
+    risks_test.go:251:   t=  75.5s delta_items=700000 tail=0 feed_lag=4497ms go_mem=163MB
+    risks_test.go:251:   t=  83.0s delta_items=800000 tail=0 feed_lag=1927ms go_mem=165MB
+    risks_test.go:257:   during import+catch-up: max feed lag 4934 ms, max tail 0, Go memory peak +140.9 MB (delta Bloom is preallocated: 32.5 MB)
+    risks_test.go:258:   after: heap 35.4 MB (was 39.3 MB, +17592186044412.1 MB)
+    risks_test.go:261:   combined FPR on random hashes: 0.5259% (base 0.3905%, x1.3) -> every false positive is one extra DB lookup
+    risks_test.go:276:   NEW POD after this import: ready in 1.531s (snapshot + replay), Go memory peak +163.9 MB, delta_items=1000000 removed=0
+    risks_test.go:220: IMPORT 5000000 rows: 10m18.33s (8086 rows/s), inserted=5000000 batches=50
+    risks_test.go:239:   pod A caught up 0s after the import returned (delta_items 1000000 -> 6000000 of cap 1430990 = 419% of the delta Bloom capacity), lag now 647ms
+    risks_test.go:251:   t=   0.5s delta_items=1000000 tail=0 feed_lag=2377ms go_mem=173MB
+    risks_test.go:251:   t=  52.0s delta_items=1500000 tail=0 feed_lag=4156ms go_mem=254MB
+    risks_test.go:251:   t= 103.5s delta_items=1900000 tail=0 feed_lag=1221ms go_mem=217MB
+    risks_test.go:251:   t= 155.0s delta_items=2400000 tail=0 feed_lag=208ms go_mem=219MB
+    risks_test.go:251:   t= 206.5s delta_items=2800000 tail=0 feed_lag=624ms go_mem=239MB
+    risks_test.go:251:   t= 258.0s delta_items=3200000 tail=0 feed_lag=3196ms go_mem=215MB
+    risks_test.go:251:   t= 309.5s delta_items=3500000 tail=0 feed_lag=1450ms go_mem=203MB
+    risks_test.go:251:   t= 361.0s delta_items=3800000 tail=0 feed_lag=4084ms go_mem=252MB
+    risks_test.go:251:   t= 412.5s delta_items=4200000 tail=0 feed_lag=246ms go_mem=228MB
+    risks_test.go:251:   t= 464.0s delta_items=4600000 tail=0 feed_lag=3265ms go_mem=220MB
+    risks_test.go:251:   t= 515.5s delta_items=5000000 tail=0 feed_lag=3217ms go_mem=217MB
+    risks_test.go:251:   t= 567.0s delta_items=5500000 tail=0 feed_lag=4706ms go_mem=242MB
+    risks_test.go:257:   during import+catch-up: max feed lag 5163 ms, max tail 0, Go memory peak +174.4 MB (delta Bloom is preallocated: 32.5 MB)
+    risks_test.go:258:   after: heap 68.0 MB (was 68.0 MB, +0.1 MB)
+    risks_test.go:261:   combined FPR on random hashes: 68.3294% (base 0.3905%, x175.0) -> every false positive is one extra DB lookup
+    risks_test.go:276:   NEW POD after this import: ready in 11.54s (snapshot + replay), Go memory peak +184.0 MB, delta_items=6000000 removed=0
+    risks_test.go:316: FLIP 200000 rows to WHITELIST (SQL 1m42.657s): pod A applied them 195ms after the commit; removed=200000, heap +4.6 MB = 24 B/entry (Stats() estimate 48 B/entry = 9.2 MB)
+    risks_test.go:319:   Test() with removed=200000: 1196 ns/op (16 goroutines); a known-removed hash is rejected: true
+    risks_test.go:332:   NEW POD after the flips: ready in 7.388s, Go memory peak +229.0 MB, removed=200000
+    risks_test.go:316: FLIP 1000000 rows to WHITELIST (SQL 4m48.925s): pod A applied them 1.059s after the commit; removed=1200000, heap +31.6 MB = 33 B/entry (Stats() estimate 48 B/entry = 45.8 MB)
+    risks_test.go:319:   Test() with removed=1200000: 1281 ns/op (16 goroutines); a known-removed hash is rejected: true
+    risks_test.go:332:   NEW POD after the flips: ready in 11.645s, Go memory peak +297.8 MB, removed=1200000
+    risks_test.go:362: TAIL: import 1200000 rows while another transaction (older xid) stays open: 4m18.049s
+    risks_test.go:369:   SyncNow 1.275s, tail=1000000 overflow=true stalled_for=3m54s
+    risks_test.go:369:   SyncNow 973ms, tail=1000000 overflow=true stalled_for=3m56s
+    risks_test.go:369:   SyncNow 978ms, tail=1000000 overflow=true stalled_for=3m58s
+    risks_test.go:391:   after COMMIT of the long transaction: tail=0 overflow=false recovered in 1.323s
+--- PASS: TestRiskImportBetweenSnapshots (1406.04s)
+PASS
+ok  	vsf/internal/scaletest	1406.397s

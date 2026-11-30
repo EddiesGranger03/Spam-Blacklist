@@ -75,6 +75,9 @@ set APP_ENV=development
 set HTTP_ADDR=127.0.0.1:8090
 set DATABASE_URL=postgres://vsf:vsf@localhost:5433/vsf?sslmode=disable
 set REDIS_ADDR=localhost:6379
+rem Bo loc 16 bit: URL sach hau nhu khong con phai xuong DB. May dev chi co 1 server nen bat luon; he thong nhieu
+rem pod phai bat theo 2 buoc (docs/RUNBOOK.md muc 17).
+set FILTER_FP_BITS=16
 set SESSION_SECRET=dev-secret-not-for-production-0123456789
 set BOOTSTRAP_ADMIN_EMAIL=admin@example.com
 set BOOTSTRAP_ADMIN_PASSWORD=ChangeMe-12345
