@@ -43,9 +43,19 @@ type Stats struct {
 
 type Inspector struct {
 	mu       sync.RWMutex
-	records  []Record
+	records  []Record // bộ đệm vòng; khi đầy, records[head] là bản ghi cũ nhất
+	head     int
 	capacity int
 	seq      uint64
+}
+
+// at trả về bản ghi thứ i theo thứ tự thời gian (0 = cũ nhất). Gọi khi đang giữ lock.
+func (ins *Inspector) at(i int) *Record {
+	i += ins.head
+	if i >= len(ins.records) {
+		i -= len(ins.records)
+	}
+	return &ins.records[i]
 }
 
 // New tạo Inspector giữ tối đa capacity bản ghi gần nhất.
@@ -61,31 +71,37 @@ func New(capacity int) *Inspector {
 
 // Record thêm một request vào bộ đệm vòng gần nhất của Inspector.
 func (ins *Inspector) Record(r Record) {
-	ins.mu.Lock()
-	defer ins.mu.Unlock()
-
+	// Che dữ liệu và định dạng trước khi lấy lock: regex là phần tốn nhất,
+	// làm ngoài critical section để các request song song không phải xếp hàng.
+	// Bản chưa che chỉ nằm trong biến cục bộ r của lời gọi này.
 	r.Path = MaskSensitive(r.Path)
 	r.Query = MaskSensitive(r.Query)
 	r.FullPath = MaskSensitive(r.FullPath)
-
-	r.ID = atomic.AddUint64(&ins.seq, 1)
 	r.TimeFormatted = r.Time.Format("15:04:05.000")
 	r.DurationFormatted = formatDuration(r.Duration)
 	r.IsError = r.Status >= 400
 
-	if len(ins.records) >= ins.capacity {
-		copy(ins.records, ins.records[1:])
-		ins.records[len(ins.records)-1] = r
-	} else {
+	ins.mu.Lock()
+	r.ID = atomic.AddUint64(&ins.seq, 1) // cấp ID trong lock để ID tăng đúng theo thứ tự lưu
+	if len(ins.records) < ins.capacity {
 		ins.records = append(ins.records, r)
+	} else {
+		ins.records[ins.head] = r // ghi đè bản cũ nhất: O(1)
+		ins.head++
+		if ins.head == ins.capacity {
+			ins.head = 0
+		}
 	}
+	ins.mu.Unlock()
 }
 
 // Clear xóa toàn bộ bản ghi trong Inspector.
 func (ins *Inspector) Clear() {
 	ins.mu.Lock()
 	defer ins.mu.Unlock()
+	clear(ins.records) // bỏ tham chiếu tới map/chuỗi cũ để GC thu hồi
 	ins.records = ins.records[:0]
+	ins.head = 0
 }
 
 // GetRecent trả về các bản ghi gần nhất, lọc theo method, status, từ khóa và màn hình.
@@ -99,7 +115,7 @@ func (ins *Inspector) GetRecent(limit int, method, status, search, screen string
 
 	var matches []Record
 	for i := len(ins.records) - 1; i >= 0; i-- {
-		rec := ins.records[i]
+		rec := *ins.at(i)
 
 		if screen != "" && rec.Screen != screen {
 			continue
@@ -156,9 +172,9 @@ func (ins *Inspector) GetByID(id uint64) *Record {
 	defer ins.mu.RUnlock()
 
 	for i := len(ins.records) - 1; i >= 0; i-- {
-		if ins.records[i].ID == id {
-			rec := ins.records[i]
-			return &rec
+		if rec := ins.at(i); rec.ID == id {
+			cp := *rec
+			return &cp
 		}
 	}
 	return nil

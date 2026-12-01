@@ -176,6 +176,7 @@ func (s *sliceIter) Next() (ImportRow, bool) {
 	s.i++
 	return s.rows[s.i-1], true
 }
+
 // Err trả về lỗi của iterator tạo từ slice (luôn nil).
 func (s *sliceIter) Err() error { return nil }
 

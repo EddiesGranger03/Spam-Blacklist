@@ -115,7 +115,7 @@ func (s *Store) VerifyKeys(ctx context.Context) (KeyCheck, error) {
 	}
 
 	for i := 0; i < keyCheckRandoms; i++ {
-		start := *lo + rand.Int63n(*hi-*lo+1)  // #nosec G404 -- chọn vị trí mẫu để kiểm tra khóa, không cần ngẫu nhiên an toàn
+		start := *lo + rand.Int63n(*hi-*lo+1) // #nosec G404 -- chọn vị trí mẫu để kiểm tra khóa, không cần ngẫu nhiên an toàn
 		if err := add(s.sampleRows(ctx, sampleCols+` WHERE id >= $1 ORDER BY id LIMIT $2`, start, keyCheckSample)); err != nil {
 			return check, err
 		}

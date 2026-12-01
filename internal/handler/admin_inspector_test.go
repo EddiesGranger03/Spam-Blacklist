@@ -3,10 +3,13 @@ package handler
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"vsf/internal/config"
 	"vsf/internal/inspector"
@@ -179,6 +182,49 @@ func TestInspector_DetailMiddlewareAndSourceToggle(t *testing.T) {
 		hasCode := strings.Contains(body, "func (h *Handler) listEntries")
 		if hasCode != show {
 			t.Errorf("show=%v: source visible=%v", show, hasCode)
+		}
+	}
+}
+
+// BenchmarkInstrumentV1Check đo middleware instrument trên route /v1/check (handler rỗng),
+// với Inspector ghi /v1 (INSPECTOR_API=true) và bỏ qua /v1 (false).
+func BenchmarkInstrumentV1Check(b *testing.B) {
+	for _, on := range []bool{true, false} {
+		b.Run(fmt.Sprintf("inspector_api=%v", on), func(b *testing.B) {
+			h := &Handler{Deps: Deps{Cfg: config.Config{InspectorAPI: on}, Inspector: inspector.New(200)}}
+			r := chi.NewRouter()
+			r.Use(h.instrument)
+			r.Get("/v1/check", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					req := httptest.NewRequest(http.MethodGet, "/v1/check?type=phone&value=0901234567", nil)
+					r.ServeHTTP(httptest.NewRecorder(), req)
+				}
+			})
+		})
+	}
+}
+
+// TestInstrument_InspectorAPI kiểm tra INSPECTOR_API=false bỏ ghi /v1/* nhưng vẫn ghi route khác.
+func TestInstrument_InspectorAPI(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		ins := inspector.New(10)
+		h := &Handler{Deps: Deps{Cfg: config.Config{InspectorAPI: on}, Inspector: ins}}
+		r := chi.NewRouter()
+		r.Use(h.instrument)
+		ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+		r.Get("/v1/check", ok)
+		r.Get("/healthz", ok)
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/check", nil))
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		want := 1
+		if on {
+			want = 2
+		}
+		if got := len(ins.GetRecent(0, "", "", "", "")); got != want {
+			t.Errorf("InspectorAPI=%v: got %d records, want %d", on, got, want)
 		}
 	}
 }

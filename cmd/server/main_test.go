@@ -15,9 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vsf/internal/apikey"
-	"vsf/internal/filter"
 	"vsf/internal/changefeed"
 	"vsf/internal/config"
+	"vsf/internal/filter"
 	"vsf/internal/model"
 	"vsf/internal/normalize"
 	"vsf/internal/seal"

@@ -100,7 +100,8 @@ func (h *Handler) instrument(next http.Handler) http.Handler {
 		start := time.Now()
 
 		path := r.URL.Path
-		isInspectorInternal := strings.HasPrefix(path, "/admin/inspector") || strings.HasPrefix(path, "/static/")
+		isInspectorInternal := strings.HasPrefix(path, "/admin/inspector") || strings.HasPrefix(path, "/static/") ||
+			(!h.Cfg.InspectorAPI && strings.HasPrefix(path, "/v1/"))
 
 		var bodySnippet string
 		if !isInspectorInternal && strings.HasPrefix(path, "/admin") && r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
@@ -273,7 +274,7 @@ func (h *Handler) csrfProtect(next http.Handler) http.Handler {
 
 // clearCookie xóa cookie phiên trên trình duyệt.
 func (h *Handler) clearCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: h.cookieName, Value: "", Path: "/", MaxAge: -1,  // #nosec G124 -- Secure theo COOKIE_SECURE; APP_ENV=production bắt buộc COOKIE_SECURE=true (config.validate)
+	http.SetCookie(w, &http.Cookie{Name: h.cookieName, Value: "", Path: "/", MaxAge: -1, // #nosec G124 -- Secure theo COOKIE_SECURE; APP_ENV=production bắt buộc COOKIE_SECURE=true (config.validate)
 		HttpOnly: true, Secure: h.Cfg.CookieSecure, SameSite: http.SameSiteLaxMode})
 }
 

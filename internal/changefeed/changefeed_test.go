@@ -65,12 +65,15 @@ func (f *fakeSource) ScanBlacklistHashes(ctx context.Context, emit func(uint64))
 
 	return nil
 }
+
 // EstimatedCount của fakeSource luôn trả về 0.
-func (f *fakeSource) EstimatedCount(ctx context.Context) (int64, error)          { return 0, nil }
+func (f *fakeSource) EstimatedCount(ctx context.Context) (int64, error) { return 0, nil }
+
 // PurgeChanges của fakeSource không làm gì và trả về 0.
 func (f *fakeSource) PurgeChanges(context.Context, time.Duration) (int64, error) { return 0, nil }
+
 // quiet tạo logger im lặng để test không in log.
-func quiet() *slog.Logger                                                        { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // TestInitThenSync kiểm tra khởi tạo feed rồi đồng bộ đưa hash vào Bloom.
 func TestInitThenSync(t *testing.T) {

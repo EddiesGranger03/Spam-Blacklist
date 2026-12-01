@@ -70,6 +70,8 @@ type Config struct {
 	// InspectorShowSource cho phép Live Inspector hiển thị mã nguồn handler trong giao diện admin.
 	// Mặc định bật ở development và tắt ở production.
 	InspectorShowSource bool
+	// InspectorAPI cho phép Live Inspector ghi cả request /v1/* (hot path check). Tắt ở production để đường check nhanh nhất.
+	InspectorAPI bool
 
 	DefaultRegion string
 
@@ -335,6 +337,7 @@ func Load() (Config, error) {
 	c.DataPepper = getenv("DATA_PEPPER", "")
 	c.DataKeyVersion = getenvInt("DATA_KEY_VERSION", 1)
 	c.InspectorShowSource = getenvBool("INSPECTOR_SHOW_SOURCE", c.AppEnv == "development")
+	c.InspectorAPI = getenvBool("INSPECTOR_API", c.AppEnv == "development")
 
 	retired, err := retiredDataKeys(os.Environ())
 	if err != nil {

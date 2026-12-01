@@ -237,4 +237,3 @@ func TestFailAfterRoundTripLosesTheCommitAcknowledgement(t *testing.T) {
 		t.Fatalf("the server received COMMIT, so the row must be stored even though the client saw an error: %d", n)
 	}
 }
-

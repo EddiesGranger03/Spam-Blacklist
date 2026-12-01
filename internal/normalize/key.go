@@ -59,5 +59,5 @@ func MakeKey(t Type, m MatchType, value string) Key {
 	}
 
 	h := xxhash.Sum64String(string(t) + "|" + string(m) + "|" + value)
-	return Key{Type: t, MatchType: m, Value: value, Hash: int64(h)}  // #nosec G115 -- chủ ý: hash 64 bit được lưu vào cột BIGINT, cùng bit pattern
+	return Key{Type: t, MatchType: m, Value: value, Hash: int64(h)} // #nosec G115 -- chủ ý: hash 64 bit được lưu vào cột BIGINT, cùng bit pattern
 }

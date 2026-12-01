@@ -198,3 +198,48 @@ func TestRedactBodyMasksJSONValues(t *testing.T) {
 		t.Errorf("structure/prefix lost: %s", got)
 	}
 }
+
+// TestInspector_RingWrap kiểm tra thứ tự mới-nhất-trước, GetByID và Clear sau khi bộ đệm vòng quay nhiều lần.
+func TestInspector_RingWrap(t *testing.T) {
+	ins := New(3)
+	for i := 1; i <= 7; i++ {
+		ins.Record(Record{Time: time.Now(), Method: "GET", Path: "/p", Status: 200 + i})
+	}
+	got := ins.GetRecent(0, "", "", "", "")
+	if len(got) != 3 || got[0].ID != 7 || got[1].ID != 6 || got[2].ID != 5 {
+		t.Fatalf("unexpected order: %+v", got)
+	}
+	if ins.GetByID(4) != nil || ins.GetByID(5) == nil || ins.GetByID(5).Status != 205 {
+		t.Fatal("GetByID wrong after wrap")
+	}
+	if s := ins.GetStats(""); s.TotalRequests != 3 {
+		t.Fatalf("stats total = %d", s.TotalRequests)
+	}
+	ins.Clear()
+	ins.Record(Record{Time: time.Now(), Method: "POST", Path: "/q"})
+	ins.Record(Record{Time: time.Now(), Method: "PUT", Path: "/q"})
+	got = ins.GetRecent(0, "", "", "", "")
+	if len(got) != 2 || got[0].Method != "PUT" || got[1].Method != "POST" {
+		t.Fatalf("after Clear: %+v", got)
+	}
+}
+
+// BenchmarkRecord đo chi phí ghi song song khi bộ đệm đã đầy (trường hợp thường gặp lúc chạy lâu).
+func BenchmarkRecord(b *testing.B) {
+	ins := New(200)
+	rec := Record{
+		Time: time.Now(), Method: "GET", Path: "/v1/check",
+		Query: "type=phone&value=0901234567", FullPath: "/v1/check?type=phone&value=0901234567",
+		Status: 200, Duration: 300 * time.Microsecond, ClientIP: "10.0.0.1",
+	}
+	for i := 0; i < 200; i++ {
+		ins.Record(rec)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			ins.Record(rec)
+		}
+	})
+}

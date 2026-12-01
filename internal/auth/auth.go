@@ -72,7 +72,7 @@ func VerifyPassword(password, encoded string) bool {
 		return false
 	}
 
-	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want)))  // #nosec G115 -- len(want) đã được giới hạn 1..64 ở trên
+	got := argon2.IDKey([]byte(password), salt, t, m, p, uint32(len(want))) // #nosec G115 -- len(want) đã được giới hạn 1..64 ở trên
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 

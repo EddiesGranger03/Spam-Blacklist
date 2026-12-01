@@ -71,12 +71,12 @@ func run(args []string) error {
 
 	retired := cfg.DataKeysRetired
 
-	newSealer, err := seal.New(cfg.DataKey, cfg.DataPepper, int16(cfg.DataKeyVersion), seal.WithRetiredKeys(retired))  // #nosec G115 -- DATA_KEY_VERSION đã được config.validate giới hạn 1..32767
+	newSealer, err := seal.New(cfg.DataKey, cfg.DataPepper, int16(cfg.DataKeyVersion), seal.WithRetiredKeys(retired)) // #nosec G115 -- DATA_KEY_VERSION đã được config.validate giới hạn 1..32767
 	if err != nil {
 		return err
 	}
 
-	oldSealer, err := seal.New(cfg.DataKey, oldPepper, int16(cfg.DataKeyVersion), seal.WithRetiredKeys(retired))  // #nosec G115 -- DATA_KEY_VERSION đã được config.validate giới hạn 1..32767
+	oldSealer, err := seal.New(cfg.DataKey, oldPepper, int16(cfg.DataKeyVersion), seal.WithRetiredKeys(retired)) // #nosec G115 -- DATA_KEY_VERSION đã được config.validate giới hạn 1..32767
 	if err != nil {
 		return fmt.Errorf("DATA_PEPPER_OLD: %w", err)
 	}

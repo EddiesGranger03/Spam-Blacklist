@@ -394,6 +394,7 @@ go run ./cmd/bench -url http://127.0.0.1:8090 -key vsf_... -file data.csv -c 64 
 | `BOOTSTRAP_ADMIN_EMAIL/PASSWORD` | – | tạo admin đầu tiên khi bảng trống (mật khẩu ≥ 10 ký tự) |
 | `AUTH_DISABLED` | `false` | bỏ API key (chỉ dev + localhost) |
 | `INSPECTOR_SHOW_SOURCE` | `true` ở development, `false` ở production | Live Inspector hiện mã nguồn handler trong chi tiết request |
+| `INSPECTOR_API` | `true` ở development, `false` ở production | Live Inspector ghi cả request `/v1/*`; tắt để bỏ chi phí ghi trên đường check |
 | `AUDIT_HMAC_KEY` | (dẫn xuất từ `SESSION_SECRET`) | Khóa HMAC nối chuỗi hash cho `audit_logs`. Nên đặt riêng, vì đổi `SESSION_SECRET` sẽ làm không xác minh được bản ghi cũ. Kiểm tra bằng `GET /admin/audit/verify` (admin) |
 | `DATA_KEY` | **bắt buộc** | Bí mật ≥ 32 ký tự để mã hóa AES-256-GCM `value/note/source`. **Mất khóa = mất dữ liệu**, hãy sao lưu riêng khỏi DB |
 | `DATA_PEPPER` | **bắt buộc** | Bí mật ≥ 32 ký tự, khác `DATA_KEY`, dùng cho blind index HMAC (và `value_hash`) |

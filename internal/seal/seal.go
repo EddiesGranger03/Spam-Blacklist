@@ -231,7 +231,7 @@ func (s *Sealer) Blind(typ, matchType, value string) []byte {
 
 // Hash64: Lấy 8 byte đầu của blind index để tạo số nguyên 64-bit dùng cho partition DB và Bloom filter.
 func Hash64(blind []byte) int64 {
-	return int64(binary.BigEndian.Uint64(blind[:8]))  // #nosec G115 -- chủ ý: lấy 8 byte của HMAC làm hash; chỉ đổi cách đọc bit, không phải phép tính số học
+	return int64(binary.BigEndian.Uint64(blind[:8])) // #nosec G115 -- chủ ý: lấy 8 byte của HMAC làm hash; chỉ đổi cách đọc bit, không phải phép tính số học
 }
 
 // Mask: Che bớt các ký tự nhạy cảm trong chuỗi (giữ 3 ký tự đầu và 2 ký tự cuối) để hiển thị an toàn.

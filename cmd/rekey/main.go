@@ -58,7 +58,7 @@ func runContext(ctx context.Context, args []string) error {
 		return err
 	}
 
-	sl, err := seal.New(cfg.DataKey, cfg.DataPepper, int16(cfg.DataKeyVersion), seal.WithRetiredKeys(cfg.DataKeysRetired))  // #nosec G115 -- DATA_KEY_VERSION đã được config.validate giới hạn 1..32767
+	sl, err := seal.New(cfg.DataKey, cfg.DataPepper, int16(cfg.DataKeyVersion), seal.WithRetiredKeys(cfg.DataKeysRetired)) // #nosec G115 -- DATA_KEY_VERSION đã được config.validate giới hạn 1..32767
 	if err != nil {
 		return err
 	}

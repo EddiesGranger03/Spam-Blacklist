@@ -14,7 +14,7 @@ import (
 type loginData struct{ Email string }
 
 const (
-	deviceTrustFor = 30 * 24 * time.Hour
+	deviceTrustFor  = 30 * 24 * time.Hour
 	loginAlertAfter = 10 // số lần sai trên một email thì cảnh báo và bắt đầu làm chậm
 )
 
@@ -157,12 +157,12 @@ func (h *Handler) loginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	h.throttleUser.Reset(pair)
 
-	http.SetCookie(w, &http.Cookie{Name: h.deviceCookieName(), Value: auth.SignDevice(h.Cfg.SessionSecret, email, time.Now()),  // #nosec G124 -- Secure theo COOKIE_SECURE; APP_ENV=production bắt buộc COOKIE_SECURE=true (config.validate)
+	http.SetCookie(w, &http.Cookie{Name: h.deviceCookieName(), Value: auth.SignDevice(h.Cfg.SessionSecret, email, time.Now()), // #nosec G124 -- Secure theo COOKIE_SECURE; APP_ENV=production bắt buộc COOKIE_SECURE=true (config.validate)
 		Path: "/", MaxAge: int(deviceTrustFor.Seconds()), HttpOnly: true, Secure: h.Cfg.CookieSecure,
 		SameSite: http.SameSiteLaxMode})
 	_ = h.Store.WriteAudit(r.Context(), actorOf(admin.ID, admin.Email, ip), "login", map[string]any{"ok": true})
 
-	http.SetCookie(w, &http.Cookie{Name: h.cookieName, Value: token, Path: "/", Expires: expires,  // #nosec G124 -- Secure theo COOKIE_SECURE; APP_ENV=production bắt buộc COOKIE_SECURE=true (config.validate)
+	http.SetCookie(w, &http.Cookie{Name: h.cookieName, Value: token, Path: "/", Expires: expires, // #nosec G124 -- Secure theo COOKIE_SECURE; APP_ENV=production bắt buộc COOKIE_SECURE=true (config.validate)
 		HttpOnly: true, Secure: h.Cfg.CookieSecure, SameSite: http.SameSiteLaxMode})
 
 	http.Redirect(w, r, "/admin/entries", http.StatusSeeOther)

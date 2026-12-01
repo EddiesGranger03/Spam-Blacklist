@@ -130,7 +130,9 @@ func newRedis(t *testing.T, addr string) *redis.Client {
 	return rdb
 }
 
-func channelName(t *testing.T) string { return "vsf:test:" + t.Name() + ":" + time.Now().Format("150405.000000") }
+func channelName(t *testing.T) string {
+	return "vsf:test:" + t.Name() + ":" + time.Now().Format("150405.000000")
+}
 
 // startPod dựng một Feed trên st, chạy RunSync và (nếu rdb != nil) Subscribe.
 func startPod(t *testing.T, st *store.Store, rdb *redis.Client, ch string, safety, fallback time.Duration) *pod {

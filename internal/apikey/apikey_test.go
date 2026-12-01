@@ -26,6 +26,7 @@ func (f *fakeStore) GetAPIKeyByPrefix(_ context.Context, p string) (model.APIKey
 
 	return k, nil
 }
+
 // TouchAPIKeys của fakeStore không làm gì (giả lập).
 func (f *fakeStore) TouchAPIKeys(context.Context, []int64) error { return nil }
 

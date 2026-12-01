@@ -47,6 +47,7 @@ type memCache struct {
 
 // newMemCache tạo cache trong bộ nhớ dùng cho test.
 func newMemCache() *memCache { return &memCache{data: map[string][]byte{}} }
+
 // Get của memCache đọc giá trị và đếm lượt đọc.
 func (m *memCache) Get(_ context.Context, k string) ([]byte, bool) {
 	m.gets.Add(1)
@@ -55,6 +56,7 @@ func (m *memCache) Get(_ context.Context, k string) ([]byte, bool) {
 	b, ok := m.data[k]
 	return b, ok
 }
+
 // Set của memCache ghi giá trị vào bộ nhớ.
 func (m *memCache) Set(_ context.Context, k string, v []byte) {
 	m.mu.Lock()
@@ -143,7 +145,8 @@ func TestEpochChangeInvalidatesCache(t *testing.T) {
 type fakeEpochMut struct{ v atomic.Value }
 
 // set đặt epoch mới cho fakeEpochMut (dùng trong test).
-func (f *fakeEpochMut) set(s string)  { f.v.Store(s) }
+func (f *fakeEpochMut) set(s string) { f.v.Store(s) }
+
 // Epoch của fakeEpochMut trả về epoch hiện tại.
 func (f *fakeEpochMut) Epoch() string { return f.v.Load().(string) }
 
@@ -307,7 +310,6 @@ func TestCheckRegionIsValidatedForEveryType(t *testing.T) {
 		t.Fatalf("a valid region (any case) is accepted for a url: %+v %v", res, err)
 	}
 }
-
 
 // TestWhitelistBeatsBlacklistRules kiểm tra entry WHITELIST thắng BLACKLIST (kể cả risk cao hơn, luật domain/prefix),
 // và kết quả là whitelisted chứ không phải blacklisted.

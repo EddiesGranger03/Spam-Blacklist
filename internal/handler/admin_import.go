@@ -344,7 +344,7 @@ func (h *Handler) runImport(job *importJob, path, defaultType string) {
 		job.State = "done"
 	}
 
-	f, err := os.Open(path)  // #nosec G304 -- path do server tạo bằng os.CreateTemp, không lấy từ dữ liệu người dùng
+	f, err := os.Open(path) // #nosec G304 -- path do server tạo bằng os.CreateTemp, không lấy từ dữ liệu người dùng
 	if err != nil {
 		finish(store.ImportResult{}, err)
 		return

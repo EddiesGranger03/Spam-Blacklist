@@ -115,7 +115,7 @@ func lookupCached(fullName string) *handlerSource {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		src, err := os.ReadFile(path)  // #nosec G304 -- path lấy từ tên file mã nguồn lúc biên dịch (runtime), chỉ dùng ở môi trường phát triển
+		src, err := os.ReadFile(path) // #nosec G304 -- path lấy từ tên file mã nguồn lúc biên dịch (runtime), chỉ dùng ở môi trường phát triển
 		if err != nil {
 			continue
 		}

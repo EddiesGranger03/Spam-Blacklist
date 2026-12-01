@@ -21,11 +21,11 @@ import (
 
 	"vsf/internal/apikey"
 	"vsf/internal/auth"
-	"vsf/internal/filter"
 	"vsf/internal/cache"
 	"vsf/internal/changefeed"
 	"vsf/internal/checker"
 	"vsf/internal/config"
+	"vsf/internal/filter"
 	"vsf/internal/inspector"
 	"vsf/internal/model"
 	"vsf/internal/normalize"
@@ -822,7 +822,7 @@ func TestAppAPIKeysAndCheckAPI(t *testing.T) {
 	}
 
 	// dữ liệu để gọi API
-	phone, domain := phone9(), uniq("evil") + ".example"
+	phone, domain := phone9(), uniq("evil")+".example"
 	ctx := context.Background()
 
 	for _, e := range []struct {

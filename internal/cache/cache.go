@@ -18,8 +18,9 @@ type Noop struct{}
 
 // Get của Noop luôn báo không có, dùng khi không bật Redis.
 func (Noop) Get(context.Context, string) ([]byte, bool) { return nil, false }
+
 // Set của Noop không làm gì, dùng khi không bật Redis.
-func (Noop) Set(context.Context, string, []byte)        {}
+func (Noop) Set(context.Context, string, []byte) {}
 
 const opTimeout = 50 * time.Millisecond
 

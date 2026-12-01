@@ -131,7 +131,7 @@ func (f *Feed) TailOverflow() bool { return f.tailOverflow.Load() }
 
 // mixSeq: Hàm băm số thứ tự seq để tạo dấu vân tay (fingerprint) không phụ thuộc vào thứ tự hàng.
 func mixSeq(seq int64) uint64 {
-	z := uint64(seq) + 0x9e3779b97f4a7c15  // #nosec G115 -- seq là BIGSERIAL luôn dương; phép trộn bit cho dấu vân tay tail
+	z := uint64(seq) + 0x9e3779b97f4a7c15 // #nosec G115 -- seq là BIGSERIAL luôn dương; phép trộn bit cho dấu vân tay tail
 	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
 	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
 
@@ -154,7 +154,6 @@ func (f *Feed) publishEpoch() {
 
 	f.epoch.Store(e)
 }
-
 
 // SetFingerprintBits chọn độ rộng vân tay (8 hoặc 16, xem filter.BinaryFuse) cho các lần dựng filter sau đó.
 func (f *Feed) SetFingerprintBits(bits int) { f.fpBits.Store(int32(bits)) } // #nosec G115 -- config chỉ nhận 8 hoặc 16

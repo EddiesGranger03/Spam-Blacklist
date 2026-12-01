@@ -25,10 +25,10 @@ func TestItemCost(t *testing.T) {
 		{"url", "example.com", 1},
 		{"url", "https://www.shop.example.com/a/b/c/d?x=1", 1}, // 4 tầng, 4 label: URL thường
 		{"url", deep, 1 + (16-4)/2},
-		{"url", "https://a.test" + strings.Repeat("/a", 990), 16},                                          // ~1.000 tầng: trần
-		{"url", "https://a.test/p/q/r/s/t/u/v/w?token=" + strings.Repeat("x", 1750), 1 + 2 + 5},            // ~1,8 KB
-		{"url", "https://a.test\\a\\b\\c\\d\\e\\f", 2},                                                     // gạch ngược tính như "/"
-		{"url", "https://a.test/a%2Fb%2fc%2Fd%2Fe%2Ff", 2},                                                 // %2f tính như "/"
+		{"url", "https://a.test" + strings.Repeat("/a", 990), 16},                               // ~1.000 tầng: trần
+		{"url", "https://a.test/p/q/r/s/t/u/v/w?token=" + strings.Repeat("x", 1750), 1 + 2 + 5}, // ~1,8 KB
+		{"url", "https://a.test\\a\\b\\c\\d\\e\\f", 2},                                          // gạch ngược tính như "/"
+		{"url", "https://a.test/a%2Fb%2fc%2Fd%2Fe%2Ff", 2},                                      // %2f tính như "/"
 		{"url", "https://a.b.c.d.e.f.example.test/", 1 + (8-4)/2},
 	}
 

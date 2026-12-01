@@ -225,7 +225,7 @@ func (c *Checker) CheckRegion(ctx context.Context, typ normalize.Type, raw, regi
 	maybe := make([]normalize.Key, 0, len(keys))
 
 	for _, k := range keys {
-		if c.filter.Test(uint64(k.Hash)) {  // #nosec G115 -- chủ ý: cùng bit pattern với hash đã lưu trong BIGINT
+		if c.filter.Test(uint64(k.Hash)) { // #nosec G115 -- chủ ý: cùng bit pattern với hash đã lưu trong BIGINT
 			maybe = append(maybe, k)
 		}
 	}
