@@ -121,6 +121,10 @@ type Config struct {
 	AIMaxBatch     int // AI_MAX_BATCH: số mục tối đa mỗi lô (mặc định 1000, trần 10000)
 	AIMaxBodyBytes int // AI_MAX_BODY_BYTES: kích thước body tối đa (mặc định 8 MiB)
 	AIWriteWorkers int // AI_WRITE_WORKERS: số mục ghi song song trong một lô (mặc định 4, trần 32)
+	// SearchIndexMaxRows (SEARCH_INDEX_MAX_ROWS, mặc định 10 triệu, 0 = tắt): index tìm một phần giá trị trong RAM cho trang
+	// admin. Bảng lớn hơn mức này thì index tự tắt, trang admin quay về tìm chính xác.
+	SearchIndexMaxRows int
+
 	// AIPGMaxConns (AI_PG_MAX_CONNS, mặc định 4, 0 = dùng chung pool PG_MAX_CONNS như trước): pool Postgres RIÊNG cho
 	// ghi AI (U3), để ghi hàng loạt không chiếm kết nối của đường check. Cộng thêm vào tổng kết nối mỗi pod.
 	AIPGMaxConns int
@@ -241,6 +245,8 @@ func Load() (Config, error) {
 		FilterFPBits:            getenvInt("FILTER_FP_BITS", 8),
 
 		RateLimitRPS: getenvInt("RATE_LIMIT_RPS", 100),
+
+		SearchIndexMaxRows: getenvInt("SEARCH_INDEX_MAX_ROWS", 10_000_000),
 
 		LookalikeProtectedFile: getenv("LOOKALIKE_PROTECTED_FILE", ""),
 

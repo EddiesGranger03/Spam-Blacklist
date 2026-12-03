@@ -5,9 +5,16 @@
   {{if .Data.Ready}}đã sẵn sàng{{else}}<strong>đang dựng…</strong>{{end}}
 </p>
 
-<form class="filters" hx-get="/admin/entries" hx-target="#table" hx-push-url="true"
+{{/* Tìm bằng POST và không push URL. hx-history="false": htmx không lưu trang này (có kết quả tìm) vào localStorage. */}}
+<form id="entry-search" class="filters" method="post" action="/admin/entries/search" hx-post="/admin/entries/search"
+      hx-target="#table" hx-include="#entry-filters" hx-push-url="false" hx-history="false" data-lookup>
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <input name="q" value="{{.Data.Query}}" maxlength="2048" autocomplete="off" aria-label="Tìm số điện thoại hoặc URL"
+         placeholder="Tìm: vinfast, 0901, 0901 234 567 hoặc evil.com/x (để trống = tất cả)">
+  <button type="submit">Tìm</button>
+</form>
+<form id="entry-filters" class="filters" hx-get="/admin/entries" hx-target="#table" hx-push-url="true"
       hx-trigger="submit, change from:.flt">
-  <input type="hidden" name="dir" value="{{if .Data.Asc}}asc{{else}}desc{{end}}">
   <select name="type" class="flt">
     <option value="">Mọi loại</option>
     <option value="phone" {{if eq .Data.Type "phone"}}selected{{end}}>Số điện thoại</option>
@@ -20,9 +27,13 @@
   </select>
   <select name="category" class="flt">
     <option value="">Mọi category</option>
-    {{range $.Categories}}<option {{if eq . $.Data.Category}}selected{{end}}>{{.}}</option>{{end}}
+    {{range $.Categories}}<option {{if eq . $.Data.Category}}selected{{end}} {{if eq $.Data.Status "WHITELIST"}}disabled{{end}}>{{.}}</option>{{end}}
+    <option value="none" {{if eq .Data.Category "none"}}selected{{end}} {{if eq .Data.Status "BLACKLIST"}}disabled{{end}}>none (WHITELIST)</option>
   </select>
-  {{if .CanEdit}}
+  <select name="size" class="flt" aria-label="Số dòng mỗi trang">
+    {{range $n := pageSizes}}<option value="{{$n}}" {{if eq $n $.Data.Size}}selected{{end}}>{{$n}} dòng/trang</option>{{end}}
+  </select>
+  {{if .Can "entries.edit"}}
   <button type="button" class="primary" hx-get="/admin/entries/new" hx-target="#form-slot" hx-push-url="false">+ Thêm</button>{{end}}
 </form>
 
@@ -31,25 +42,38 @@
 {{end}}
 
 {{define "entries_table"}}
+{{/* Thuộc form lọc nhưng nằm trong bảng, để luôn đúng chiều sắp xếp đang hiển thị sau mỗi lần htmx thay bảng. */}}
+<input type="hidden" name="dir" form="entry-filters" value="{{if .Data.Asc}}asc{{else}}desc{{end}}">
+{{if .Data.Searched}}
+<div id="search-active">
+  {{if .Data.Lookup.Err}}
+  <div class="flash err">{{.Data.Lookup.Err}}</div>
+  {{with .Data.Lookup.Suggest}}<p>Có phải bạn muốn tìm: {{range .}}<button type="button" class="link mono" data-suggest="{{.}}">{{.}}</button> {{end}}</p>{{end}}
+  {{else}}
+  <p class="muted">{{if .Data.Partial}}Mọi giá trị chứa nội dung tìm; khớp chính xác và luật bao trùm (domain cha, prefix) xếp trước, domain chỉ <b>nhìn giống</b> (đổi font, thay số) xếp cuối.{{else}}Kết quả tìm theo {{.Data.Lookup.TypeLabel}}, gồm cả luật bao trùm (domain cha, prefix). Index tìm một phần chưa sẵn sàng hoặc đang tắt nên chỉ khớp chính xác.{{end}} <a href="/admin/entries">Bỏ tìm kiếm</a></p>
+  {{end}}
+</div>
+{{end}}
+{{if not .Data.Lookup.Err}}
 <table>
   <thead><tr>
-    <th><a href="{{.Data.ToggleURL}}" hx-get="{{.Data.ToggleURL}}" hx-target="#table" hx-push-url="true">ID {{if .Data.Asc}}▲{{else}}▼{{end}}</a></th><th>Loại</th><th>Cách khớp</th><th>Giá trị</th><th>Status</th><th>Category</th><th>Risk</th>
-    <th>Hết hạn</th><th>Tạo bởi</th>{{if .CanEdit}}<th></th>{{end}}
+    <th>{{if .Data.Searched}}ID{{else}}<a href="{{.Data.ToggleURL}}" hx-get="{{.Data.ToggleURL}}" hx-target="#table" hx-push-url="true">ID {{if .Data.Asc}}▲{{else}}▼{{end}}</a>{{end}}</th><th>Loại</th><th>Cách khớp</th><th>Giá trị</th><th>Status</th><th>Category</th><th>Risk</th>
+    <th>Hết hạn</th><th>Tạo bởi</th>{{if or (.Can "entries.edit") (.Can "entries.delete")}}<th></th>{{end}}
   </tr></thead>
   <tbody>
   {{range .Data.Entries}}
     <tr>
       <td>{{.ID}}</td><td>{{.Type}}</td><td>{{.MatchType}}</td>
-      <td class="mono">{{shorten .Value 80}}</td>
+      <td class="mono">{{shorten .Value 80}}{{with unicodeURL .Value}}<br><bdi class="muted">{{shorten . 80}}</bdi>{{end}}{{if index $.Data.Similar .ID}} <span class="tag warn">nhìn giống</span>{{end}}</td>
       <td>{{if eq .Status "WHITELIST"}}<span class="tag ok">WHITELIST</span>{{else}}<span class="tag warn">BLACKLIST</span>{{end}}</td>
-      <td>{{.Category}}</td><td>{{.RiskScore}}</td>
+      {{if eq .Status "WHITELIST"}}<td>none</td><td>0</td>{{else}}<td>{{.Category}}</td><td>{{.RiskScore}}</td>{{end}}
       <td>{{if expired .ExpiresAt}}<span class="tag warn">đã hết hạn</span>{{else}}{{fmtTimePtr .ExpiresAt}}{{end}}</td>
       <td>{{.CreatedBy}}</td>
-      {{if $.CanEdit}}
+      {{if or ($.Can "entries.edit") ($.Can "entries.delete")}}
       <td class="actions">
-        <button class="link" hx-get="/admin/entries/{{.ID}}/edit" hx-target="#form-slot">Sửa</button>
-        <button class="link danger" hx-delete="/admin/entries/{{.ID}}" hx-confirm="Xóa mục này khỏi blacklist?"
-                hx-target="closest tr" hx-swap="outerHTML">Xóa</button>
+        {{if $.Can "entries.edit"}}<button class="link" hx-get="/admin/entries/{{.ID}}/edit" hx-target="#form-slot">Sửa</button>{{end}}
+        {{if $.Can "entries.delete"}}<button class="link danger" hx-delete="/admin/entries/{{.ID}}" hx-confirm="Xóa mục này khỏi blacklist?"
+                hx-target="closest tr" hx-swap="outerHTML">Xóa</button>{{end}}
       </td>
       {{end}}
     </tr>
@@ -58,11 +82,48 @@
   {{end}}
   </tbody>
 </table>
-<div class="pager">
-  {{if gt .Data.Cursor 0}}<a href="/admin/entries">← Trang đầu</a>{{end}}
-  {{if .Data.NextURL}}<button hx-get="{{.Data.NextURL}}" hx-target="#table" hx-push-url="true">Trang sau →</button>{{end}}
-</div>
-{{end}} 
+{{template "entries_pager" .}}
+{{end}}
+{{end}}
+
+{{/* Danh sách thường: link GET. Đang tìm: POST lại form tìm kèm số trang, để giá trị tìm không vào URL. */}}
+{{define "entries_pager"}}
+{{$d := .Data}}{{$p := .Data.Pager}}
+<nav class="pages" aria-label="Phân trang">
+  <span class="muted">Hiển thị {{thousands $p.From}}–{{thousands $p.To}} / {{thousands $p.Total}} bản ghi · Trang {{thousands $p.Page}} / {{thousands $p.Pages}}</span>
+  {{if gt $p.Pages 1}}
+  {{if $d.Searched}}
+    {{if gt $p.Page 1}}
+    <button type="button" {{template "search_page" 1}}>« Đầu</button>
+    <button type="button" {{template "search_page" $p.Prev}}>‹ Trước</button>{{end}}
+    {{range $p.Links}}{{if not .Page}}<span>…</span>{{else}}<button type="button" {{template "search_page" .Page}} {{if eq .Page $p.Page}}aria-current="page"{{end}}>{{thousands .Page}}</button>{{end}}
+    {{end}}
+    {{if lt $p.Page $p.Pages}}
+    <button type="button" {{template "search_page" $p.Next}}>Sau ›</button>
+    <button type="button" {{template "search_page" $p.Pages}}>Cuối »</button>{{end}}
+    <form class="inline" hx-post="/admin/entries/search" hx-target="#table" hx-include="#entry-search, #entry-filters" hx-push-url="false">
+  {{else}}
+    {{if gt $p.Page 1}}
+    <a class="btn" href="{{$p.FirstURL}}" hx-get="{{$p.FirstURL}}" hx-target="#table" hx-push-url="true">« Đầu</a>
+    <a class="btn" href="{{$p.PrevURL}}" hx-get="{{$p.PrevURL}}" hx-target="#table" hx-push-url="true">‹ Trước</a>{{end}}
+    {{range $p.Links}}{{if not .Page}}<span>…</span>{{else}}<a class="btn" href="{{.URL}}" hx-get="{{.URL}}" hx-target="#table" hx-push-url="true" {{if eq .Page $p.Page}}aria-current="page"{{end}}>{{thousands .Page}}</a>{{end}}
+    {{end}}
+    {{if lt $p.Page $p.Pages}}
+    <a class="btn" href="{{$p.NextURL}}" hx-get="{{$p.NextURL}}" hx-target="#table" hx-push-url="true">Sau ›</a>
+    <a class="btn" href="{{$p.LastURL}}" hx-get="{{$p.LastURL}}" hx-target="#table" hx-push-url="true">Cuối »</a>{{end}}
+    <form class="inline" method="get" action="/admin/entries" hx-get="/admin/entries" hx-target="#table" hx-push-url="true">
+      <input type="hidden" name="type" value="{{$d.Type}}"><input type="hidden" name="status" value="{{$d.Status}}">
+      <input type="hidden" name="category" value="{{$d.Category}}"><input type="hidden" name="size" value="{{$d.Size}}">
+      <input type="hidden" name="dir" value="{{if $d.Asc}}asc{{else}}desc{{end}}">
+  {{end}}
+      <input type="number" name="page" min="1" max="{{$p.Pages}}" required aria-label="Đến trang" placeholder="Đến trang">
+      <button type="submit">Đi</button>
+    </form>
+  {{end}}
+</nav>
+{{end}}
+
+{{define "search_page"}}hx-post="/admin/entries/search" hx-target="#table" hx-include="#entry-search, #entry-filters" hx-push-url="false" hx-vals='{"page":"{{.}}"}'{{end}}
 
 {{define "entry_form"}}
 <section class="card">
@@ -70,7 +131,7 @@
   {{with .Data.Error}}<div class="flash err">{{.}}</div>{{end}}
   {{with .Data.Notice}}<div class="flash">{{.}}</div>{{end}}
   <form {{if .Data.ID}}hx-put="/admin/entries/{{.Data.ID}}"{{else}}hx-post="/admin/entries"{{end}}
-        hx-target="#form-slot" class="grid">
+        hx-target="#form-slot" class="grid" id="entry-form">
     <label>Loại
       <select name="type" {{if .Data.ID}}disabled{{end}}>
         <option value="phone" {{if eq .Data.Type "phone"}}selected{{end}}>Số điện thoại</option>
@@ -111,12 +172,15 @@
       </select>
     </label>
     <label>Category
-      <select name="category">
-        {{range $.Categories}}<option {{if eq . $.Data.Category}}selected{{end}}>{{.}}</option>{{end}}
+      {{$white := eq .Data.Status "WHITELIST"}}
+      <select name="category" required {{if $white}}disabled{{end}}>
+        <option value="">— chọn category —</option>
+        {{range $.Categories}}<option {{if and (not $white) (eq . $.Data.Category)}}selected{{end}}>{{.}}</option>{{end}}
+        <option value="none" {{if $white}}selected{{else}}disabled hidden{{end}}>none</option>
       </select>
     </label>
     <label>Risk score (0–100)
-      <input type="number" name="risk_score" min="0" max="100" value="{{.Data.RiskScore}}" required>
+      <input type="number" name="risk_score" min="0" max="100" value="{{if $white}}0{{else}}{{.Data.RiskScore}}{{end}}" required {{if $white}}disabled{{end}}>
     </label>
     <label>Nguồn <input name="source" value="{{.Data.Source}}" maxlength="200"></label>
     <label>Hết hạn (tùy chọn) <input type="date" name="expires_at" value="{{.Data.ExpiresAt}}"></label>

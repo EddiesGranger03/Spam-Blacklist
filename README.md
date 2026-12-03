@@ -111,7 +111,7 @@ Với URL, response có thêm hai trường **tùy chọn** (omitempty: không c
 WHITELIST thì không có tín hiệu (admin đã xác nhận domain). Domain thật và subdomain của nó (`mail.google.com`), IP, số điện
 thoại không bao giờ có tín hiệu. Thuật toán tất định (UTS #39 confusables, không dùng AI), tốn ~0,1–0,5 µs/URL ASCII và
 ~0,5–1,5 µs/URL IDN. Danh sách bảo vệ mặc định (~250 domain VN + toàn cầu) ở `internal/lookalike/data/protected.txt`;
-thêm domain riêng qua `LOOKALIKE_PROTECTED_FILE`. Đo trên Tranco top 1M: 0 domain hợp lệ bị gắn cờ. Chi tiết vận hành: [docs/RUNBOOK.md](docs/RUNBOOK.md) mục 12.
+thêm domain riêng qua `LOOKALIKE_PROTECTED_FILE`. Có thêm `м т ь к κ` (ngoài confusables.txt) và `1` thay `i` (`1nstagram.com`). Đo trên Tranco top 1M: 3 domain bị gắn cờ. Chi tiết vận hành: [docs/RUNBOOK.md](docs/RUNBOOK.md) mục 12.
 
 ### API cho service AI (`POST /v1/ai/verdicts`)
 
@@ -418,6 +418,7 @@ go run ./cmd/bench -url http://127.0.0.1:8090 -key vsf_... -file data.csv -c 64 
 | `AI_MAX_BODY_BYTES` | `8388608` | kích thước body tối đa của `POST /v1/ai/verdicts` (413 khi vượt) |
 | `AI_WRITE_WORKERS` | `4` | số mục của một lô AI được ghi song song (trần 32). Mỗi mục giữ 1 kết nối của pool AI khi ghi; giữ ≤ `AI_PG_MAX_CONNS` |
 | `AI_PG_MAX_CONNS` | `4` | pool Postgres **riêng** (tới primary) cho `POST /v1/ai/verdicts`, để ghi AI không chiếm kết nối của check. Cộng thêm vào tổng kết nối mỗi pod (`PG_MAX_CONNS + AI_PG_MAX_CONNS`). `0` = dùng chung pool như cũ (không khuyến nghị) |
+| `SEARCH_INDEX_MAX_ROWS` | `10000000` | index tìm một phần giá trị và domain nhìn giống (đổi font, thay số) cho trang Blacklist, giữ giá trị **đã giải mã trong RAM** của mỗi server (không ghi ra đĩa). Bảng lớn hơn mức này thì index tự tắt và chỉ còn tìm chính xác; `0` = tắt hẳn. Xem docs/RUNBOOK.md mục 18 |
 | `URL_RISK_ENABLED` | `false` | bật sơ loại URL (trường `risk`) và hàng đợi cho bộ phận AI |
 | `URL_REVIEW_SAMPLE_RATE` | `0.001` | tỉ lệ URL **không có dấu hiệu** vẫn đưa vào hàng đợi (0..1; chọn theo URL, không theo lượt) |
 | `URL_REVIEW_TTL` / `URL_REVIEW_MAX_PENDING` | `72h` / `100000` | thời gian sống của một dòng và số dòng chưa trả lời tối đa (vượt thì bỏ dòng ít đáng ngại nhất) |

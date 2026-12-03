@@ -40,6 +40,11 @@ func TestAdminsAndSessions(t *testing.T) {
 
 	b, _ := s.CreateAdmin(ctx, "second@example.com", "h", model.RoleEditor, actor)
 
+	// Lần tạo trùng email ở trên không được làm mất một ID.
+	if b.ID != a.ID+1 {
+		t.Fatalf("a duplicate email must not burn an id: first %d, next %d", a.ID, b.ID)
+	}
+
 	list, err := s.ListAdmins(ctx)
 	if err != nil || len(list) != 2 || list[0].ID != a.ID || list[1].ID != b.ID {
 		t.Fatalf("list in id order: %+v %v", list, err)

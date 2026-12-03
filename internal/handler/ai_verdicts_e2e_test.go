@@ -432,8 +432,9 @@ func TestAIVerdictsAdminWinsAndNotifications(t *testing.T) {
 		t.Fatalf("whitelist: %d %s", r.Code, r.Body)
 	}
 
-	if en, _ := e.a.st.GetEntry(ctx, id3); en.Status != model.StatusWhitelist {
-		t.Fatalf("phải thành WHITELIST: %+v", en)
+	if en, _ := e.a.st.GetEntry(ctx, id3); en.Status != model.StatusWhitelist || en.Category != model.CategoryNone ||
+		en.RiskScore != 0 || en.Source != "ai:"+e.aiName {
+		t.Fatalf("phải thành WHITELIST none/0, giữ source: %+v", en)
 	}
 
 	e.a.waitBlacklisted("", "url", aiURL3, false)

@@ -28,6 +28,7 @@ import (
 	"vsf/internal/config"
 	"vsf/internal/inspector"
 	"vsf/internal/model"
+	"vsf/internal/search"
 	"vsf/internal/snapshot"
 	"vsf/internal/store"
 	"vsf/web"
@@ -74,6 +75,8 @@ type Deps struct {
 	AIResults AIResultPublisher
 	// ReviewTokens ký và kiểm tra review_token của url.review.* (AI_TRANSPORT=kafka).
 	ReviewTokens aibus.Tokens
+	// Search (tùy chọn): index tìm một phần giá trị cho trang danh sách. nil = chỉ tìm chính xác.
+	Search *search.Index
 }
 
 type Handler struct {
@@ -84,10 +87,11 @@ type Handler struct {
 	throttleMail *auth.Throttle // giới hạn rộng theo email để chặn dò mật khẩu từ nhiều IP
 	jobs         *importJobs
 	cookieName   string
+	counts       *entryCounts
 	routeIndex   map[string]routeInfo
 }
 
-var pageNames = []string{"login", "entries", "check", "import", "audit", "users", "apikeys", "ai"}
+var pageNames = []string{"login", "entries", "check", "import", "audit", "users", "apikeys", "ai", "permissions", "denied"}
 
 // New tạo Handler từ các phụ thuộc: nạp template, khởi tạo throttle và bộ quản lý job import.
 func New(d Deps) (*Handler, error) {
@@ -106,6 +110,7 @@ func New(d Deps) (*Handler, error) {
 		throttleUser: auth.NewThrottle(5, 15*time.Minute),
 		throttleMail: auth.NewThrottle(30, 15*time.Minute),
 		jobs:         newImportJobs(),
+		counts:       &entryCounts{},
 		cookieName:   "vsf_session",
 	}
 
@@ -176,25 +181,35 @@ func (h *Handler) Router() http.Handler {
 			r.Post("/logout", h.logout)
 
 			r.Group(func(r chi.Router) {
-				r.Use(requireRole(model.RoleViewer))
+				r.Use(h.requirePerm(model.PermEntriesView))
 				r.Get("/entries", h.listEntries)
+				r.Post("/entries/search", h.searchEntries)
+			})
+
+			r.Group(func(r chi.Router) {
+				r.Use(h.requirePerm(model.PermCheck))
 				r.Get("/check", h.checkPage)
 				r.Post("/check", h.checkSubmit)
 			})
 
 			r.Group(func(r chi.Router) {
-				r.Use(requireRole(model.RoleEditor))
+				r.Use(h.requirePerm(model.PermEntriesEdit))
 				r.Get("/entries/new", h.newEntryForm)
 				r.Post("/entries", h.createEntry)
 				r.Get("/entries/{id}/edit", h.editEntryForm)
 				r.Put("/entries/{id}", h.updateEntry)
-				r.Delete("/entries/{id}", h.deleteEntry)
-				r.Get("/import", h.importPage)
-				r.Post("/import", h.importStart)
-				r.Get("/import/{job}", h.importStatus)
-				r.Get("/export", h.exportCSV)
-				r.Get("/audit", h.auditPage)
-				r.Get("/ai", h.aiPage)
+			})
+
+			r.With(h.requirePerm(model.PermEntriesDelete)).Delete("/entries/{id}", h.deleteEntry)
+			r.With(h.requirePerm(model.PermImport, model.PermExport)).Get("/import", h.importPage)
+			r.With(h.requirePerm(model.PermImport)).Post("/import", h.importStart)
+			r.With(h.requirePerm(model.PermImport)).Get("/import/{job}", h.importStatus)
+			r.With(h.requirePerm(model.PermExport)).Get("/export", h.exportCSV)
+			r.With(h.requirePerm(model.PermAudit)).Get("/audit", h.auditPage)
+			r.With(h.requirePerm(model.PermAIView)).Get("/ai", h.aiPage)
+
+			r.Group(func(r chi.Router) {
+				r.Use(h.requirePerm(model.PermAIHandle))
 				r.Post("/ai/{id}/ack", h.aiAck)
 				r.Post("/ai/{id}/remove", h.aiRemove)
 				r.Post("/ai/{id}/whitelist", h.aiWhitelist)
@@ -212,6 +227,12 @@ func (h *Handler) Router() http.Handler {
 				r.Get("/users", h.usersPage)
 				r.Post("/users", h.userCreate)
 				r.Post("/users/{id}", h.userUpdate)
+				r.Get("/permissions", h.permissionsPage)
+				r.Post("/permissions", h.permissionsSave)
+			})
+
+			r.Group(func(r chi.Router) {
+				r.Use(h.requirePerm(model.PermAPIKeys))
 				r.Get("/apikeys", h.apiKeysPage)
 				r.Post("/apikeys", h.apiKeyCreate)
 				r.Post("/apikeys/{id}/revoke", h.apiKeyRevoke)
@@ -475,16 +496,21 @@ type pageData struct {
 	Flash      string
 	Error      string
 	User       *model.Session
-	CanEdit    bool
 	IsAdmin    bool
-	AIOpen     string // số thông báo AI chưa xử lý cho menu ("" = không có hoặc không đọc được), chỉ editor trở lên
+	AIOpen     string // số thông báo AI chưa xử lý cho menu ("" = không có hoặc không đọc được), chỉ người xem được trang AI
 	Categories []string
 	Data       any
+}
+
+// Can cho biết người đang đăng nhập có quyền id không (template dùng để ẩn menu và nút).
+func (pd pageData) Can(id string) bool {
+	return pd.User != nil && pd.User.Role.Allowed(id, pd.User.Perms)
 }
 
 var flashMessages = map[string]string{
 	"created": "Đã thêm.", "updated": "Đã cập nhật.", "deleted": "Đã xóa.",
 	"user_created": "Đã tạo người dùng.", "user_updated": "Đã cập nhật người dùng.",
+	"permissions": "Đã lưu phân quyền.",
 	"key_revoked": "Đã thu hồi API key.", "logged_out": "Bạn đã đăng xuất.", "key_scopes": "Đã cập nhật quyền của API key.",
 	"ai_ack": "Đã xác nhận.", "ai_removed": "Đã gỡ entry.", "ai_whitelisted": "Đã chuyển entry sang WHITELIST.",
 }
@@ -496,10 +522,9 @@ func (h *Handler) newPage(r *http.Request, title, active string, data any) pageD
 
 	if s := sessionFrom(r); s != nil {
 		pd.User, pd.CSRF = s, s.CSRFToken
-		pd.CanEdit = s.Role.AtLeast(model.RoleEditor)
 		pd.IsAdmin = s.Role == model.RoleAdmin
 
-		if pd.CanEdit && h.Store != nil {
+		if pd.Can(model.PermAIView) && h.Store != nil {
 			pd.AIOpen = h.aiOpenBadge(r)
 		}
 	}

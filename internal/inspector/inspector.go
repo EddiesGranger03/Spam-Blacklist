@@ -280,13 +280,16 @@ func ExtractHeaders(h http.Header) map[string]string {
 var sensitiveField = regexp.MustCompile(`(?i)((?:password|passwd|pass|token|csrf[_-]?token|api[_-]?key|secret|key)["']?\s*[=:]\s*"?)([^&"\s,}]+)`)
 
 // RedactBody che thông tin nhạy cảm trước khi body request được lưu.
-// Body đăng nhập bị bỏ hẳn; các body khác có trường nhạy cảm được che.
+// Body đăng nhập và body tìm kiếm entry bị bỏ hẳn (MaskSensitive vẫn để lại vài ký tự đầu của q); các body khác có trường nhạy cảm được che.
 func RedactBody(path, body string) string {
 	if body == "" {
 		return ""
 	}
 	if strings.HasSuffix(path, "/login") {
 		return "[đã ẩn: body đăng nhập]"
+	}
+	if strings.HasSuffix(path, "/entries/search") {
+		return "[đã ẩn: body tìm kiếm]"
 	}
 	return MaskSensitive(sensitiveField.ReplaceAllString(body, "${1}***"))
 }

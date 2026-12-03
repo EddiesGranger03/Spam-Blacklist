@@ -156,6 +156,80 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/users?flash=user_updated", http.StatusSeeOther)
 }
 
+// permRoles là các vai trò chỉnh được quyền; admin luôn có mọi quyền.
+var permRoles = []model.Role{model.RoleViewer, model.RoleEditor}
+
+type permCell struct {
+	Role    model.Role
+	Allowed bool
+}
+
+type permRow struct {
+	model.Permission
+	NeedsLabel string
+	Cells      []permCell
+}
+
+type permissionsData struct {
+	Roles []model.Role
+	Rows  []permRow
+}
+
+// permissionsPage hiển thị bảng quyền theo vai trò.
+func (h *Handler) permissionsPage(w http.ResponseWriter, r *http.Request) {
+	perms, err := h.Store.RolePermissions(r.Context())
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+
+	d := permissionsData{Roles: permRoles}
+	labels := map[string]string{}
+
+	for _, p := range model.Permissions {
+		labels[p.ID] = p.Label
+		row := permRow{Permission: p, NeedsLabel: labels[p.Needs]}
+
+		for _, role := range permRoles {
+			row.Cells = append(row.Cells, permCell{Role: role, Allowed: role.Allowed(p.ID, perms[role])})
+		}
+
+		d.Rows = append(d.Rows, row)
+	}
+
+	h.render(w, http.StatusOK, "permissions", "layout", h.newPage(r, "Phân quyền", "permissions", d))
+}
+
+// permissionsSave lưu bảng quyền (mỗi ô được tick gửi perm=vai_trò:quyền), hoặc về mặc định khi có reset.
+func (h *Handler) permissionsSave(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+
+	perms := map[model.Role]map[string]bool{}
+
+	if r.PostFormValue("reset") == "" {
+		for _, role := range permRoles {
+			m := map[string]bool{}
+
+			// Quyền được Needs đứng trước, nên thiếu nó thì quyền phụ thuộc cũng được lưu là tắt.
+			for _, p := range model.Permissions {
+				m[p.ID] = slices.Contains(r.PostForm["perm"], string(role)+":"+p.ID) && (p.Needs == "" || m[p.Needs])
+			}
+
+			perms[role] = m
+		}
+	}
+
+	if err := h.Store.SetRolePermissions(r.Context(), perms, h.actorFrom(r)); err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+
+	http.Redirect(w, r, "/admin/permissions?flash=permissions", http.StatusSeeOther)
+}
+
 type apiKeysData struct {
 	Keys      []model.APIKey
 	NewKey    string

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,20 @@ func opForStatus(status string) int16 {
 	return model.OpAdd
 }
 
+// applyStatusRule áp luật category theo status CUỐI CÙNG của entry: WHITELIST luôn là none/0 (ép, không từ chối, để caller
+// cũ gửi spam/50 vẫn chạy); BLACKLIST phải có category thật nên "none" bị từ chối.
+func applyStatusRule(status, category string, score int16) (string, int16, error) {
+	if status == model.StatusWhitelist {
+		return model.CategoryNone, 0, nil
+	}
+
+	if category == model.CategoryNone {
+		return "", 0, fmt.Errorf("%w: a BLACKLIST entry needs a real category, not %q", normalize.ErrInvalid, model.CategoryNone)
+	}
+
+	return category, score, nil
+}
+
 // CreateEntry tạo một entry blacklist mới (mã hóa dữ liệu, tính chỉ mục) và ghi change_log.
 func (s *Store) CreateEntry(ctx context.Context, key normalize.Key, in model.EntryInput, actor model.Actor) (model.Entry, error) {
 	// Store tự kiểm tra risk_score (cột SMALLINT) thay vì tin người gọi đã Validate.
@@ -77,6 +92,11 @@ func (s *Store) CreateEntry(ctx context.Context, key normalize.Key, in model.Ent
 
 	if status != model.StatusBlacklist && status != model.StatusWhitelist {
 		return model.Entry{}, fmt.Errorf("%w: status must be BLACKLIST or WHITELIST", normalize.ErrInvalid)
+	}
+
+	category, score, err := applyStatusRule(status, in.Category, score)
+	if err != nil {
+		return model.Entry{}, err
 	}
 
 	tx, err := s.write.Begin(ctx)
@@ -107,7 +127,7 @@ func (s *Store) CreateEntry(ctx context.Context, key normalize.Key, in model.Ent
 		 category, risk_score, expires_at, created_by, status)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING `+entryCols,
 		string(key.Type), string(key.MatchType), key.Hash, key.Blind, valueEnc, noteEnc, sourceEnc,
-		s.sealer.Version(), in.Category, score, in.ExpiresAt, actor.Email, status)
+		s.sealer.Version(), category, score, in.ExpiresAt, actor.Email, status)
 	e, err := s.scanEntry(row)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -199,6 +219,11 @@ func (s *Store) updateEntryKey(ctx context.Context, id int64, in model.EntryInpu
 		status = before.Status
 	}
 
+	category, score, err := applyStatusRule(status, in.Category, score)
+	if err != nil {
+		return model.Entry{}, err
+	}
+
 	noteEnc, sourceEnc, err := s.sealNoteSource(in.Note, in.Source)
 	if err != nil {
 		return model.Entry{}, err
@@ -230,7 +255,7 @@ func (s *Store) updateEntryKey(ctx context.Context, id int64, in model.EntryInpu
 			SET category=$3, risk_score=$4, source_enc=$5, note_enc=$6, expires_at=$7, key_version=$8, value_enc=$9,
 			    status=$10, updated_at=now()
 			WHERE value_hash=$2 AND id=$1 RETURNING `+entryCols,
-			id, hash, in.Category, score, sourceEnc, noteEnc, in.ExpiresAt, s.sealer.Version(), valueEnc, status))
+			id, hash, category, score, sourceEnc, noteEnc, in.ExpiresAt, s.sealer.Version(), valueEnc, status))
 		if err != nil {
 			return model.Entry{}, mapNotFound(err)
 		}
@@ -253,7 +278,7 @@ func (s *Store) updateEntryKey(ctx context.Context, id int64, in model.EntryInpu
 			 category, risk_score, expires_at, created_by, created_at, status)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING `+entryCols,
 			id, before.Type, before.MatchType, newKey.Hash, newKey.Blind, valueEnc, noteEnc, sourceEnc, s.sealer.Version(),
-			in.Category, score, in.ExpiresAt, before.CreatedBy, before.CreatedAt, status))
+			category, score, in.ExpiresAt, before.CreatedBy, before.CreatedAt, status))
 		if err != nil {
 			if isUniqueViolation(err) {
 				return model.Entry{}, ErrDuplicate
@@ -314,16 +339,12 @@ type ListFilter struct {
 	Limit    int
 	Search   []normalize.Key
 	Asc      bool
+	Back     bool  // lấy các dòng NGAY TRƯỚC Cursor (không có Cursor: các dòng cuối danh sách); thứ tự trả về vẫn theo Asc
+	Offset   int64 // bỏ qua thêm bấy nhiêu dòng, tính từ Cursor hoặc từ đầu (Back: từ cuối). Chậm dần theo độ lớn
 }
 
-// ListEntries liệt kê entry theo bộ lọc và trang (keyset).
-func (s *Store) ListEntries(ctx context.Context, f ListFilter) (entries []model.Entry, nextCursor int64, err error) {
-	if f.Limit <= 0 || f.Limit > 200 {
-		f.Limit = 50
-	}
-
-	var where []string
-	var args []any
+// where dựng điều kiện lọc (không gồm Cursor) và tham số tương ứng.
+func (f ListFilter) where() (where []string, args []any) {
 	add := func(cond string, v any) {
 		args = append(args, v)
 		where = append(where, fmt.Sprintf(cond, len(args)))
@@ -341,16 +362,6 @@ func (s *Store) ListEntries(ctx context.Context, f ListFilter) (entries []model.
 		add("status = $%d", f.Status)
 	}
 
-	op, dir := "<", "DESC"
-
-	if f.Asc {
-		op, dir = ">", "ASC"
-	}
-
-	if f.Cursor > 0 {
-		add("id"+op+"$%d", f.Cursor)
-	}
-
 	if f.Search != nil {
 		hashes := make([]int64, len(f.Search))
 		blinds := make([][]byte, len(f.Search))
@@ -363,15 +374,57 @@ func (s *Store) ListEntries(ctx context.Context, f ListFilter) (entries []model.
 		add("value_blind = ANY($%d)", blinds)
 	}
 
-	q := `SELECT ` + entryCols + ` FROM blacklist_entries`
+	return where, args
+}
+
+// CountEntries đếm chính xác số entry khớp bộ lọc (bỏ qua Cursor, Limit, Offset). Quét cả bảng hoặc index: người gọi nên cache.
+func (s *Store) CountEntries(ctx context.Context, f ListFilter) (n int64, err error) {
+	where, args := f.where()
+	q := `SELECT count(*) FROM blacklist_entries`
 
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
 
-	args = append(args, f.Limit+1)
+	err = s.write.QueryRow(ctx, q, args...).Scan(&n)
 
-	q += fmt.Sprintf(" ORDER BY id %s LIMIT $%d", dir, len(args))
+	return n, err
+}
+
+// ListEntries liệt kê entry theo bộ lọc và trang (keyset, cộng Offset khi nhảy tới một số trang). nextCursor khác 0 khi còn
+// dòng theo chiều đang đọc; với Back thì đó là chiều về đầu danh sách.
+func (s *Store) ListEntries(ctx context.Context, f ListFilter) (entries []model.Entry, nextCursor int64, err error) {
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+
+	where, args := f.where()
+	op, dir := "<", "DESC"
+
+	if f.Asc != f.Back {
+		op, dir = ">", "ASC"
+	}
+
+	if f.Cursor > 0 {
+		args = append(args, f.Cursor)
+		where = append(where, fmt.Sprintf("id"+op+"$%d", len(args)))
+	}
+
+	cond := ""
+	if len(where) > 0 {
+		cond = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	args = append(args, f.Limit+1)
+	page := fmt.Sprintf(" ORDER BY id %s LIMIT $%d", dir, len(args))
+	q := `SELECT ` + entryCols + ` FROM blacklist_entries` + cond + page
+
+	if f.Offset > 0 {
+		// Chỉ bỏ qua trên id (index-only scan được), rồi mới đọc các cột mã hóa của đúng một trang.
+		args = append(args, f.Offset)
+		q = `SELECT ` + entryCols + ` FROM blacklist_entries WHERE id = ANY(ARRAY(SELECT id FROM blacklist_entries` + cond + page +
+			fmt.Sprintf(" OFFSET $%d)) ORDER BY id %s", len(args), dir)
+	}
 
 	rows, err := s.write.Query(ctx, q, args...)
 	if err != nil {
@@ -395,6 +448,10 @@ func (s *Store) ListEntries(ctx context.Context, f ListFilter) (entries []model.
 	if len(entries) > f.Limit {
 		entries = entries[:f.Limit]
 		nextCursor = entries[len(entries)-1].ID
+	}
+
+	if f.Back {
+		slices.Reverse(entries)
 	}
 
 	return entries, nextCursor, nil
@@ -516,6 +573,79 @@ func (s *Store) ExportBatch(ctx context.Context, typ string, afterID int64, limi
 		}
 
 		out = append(out, e)
+	}
+
+	return out, rows.Err()
+}
+
+// EntriesByID đọc các entry theo id, trả về đúng thứ tự của ids; id không còn tồn tại thì bỏ qua.
+func (s *Store) EntriesByID(ctx context.Context, ids []int64) ([]model.Entry, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	rows, err := s.write.Query(ctx, `SELECT `+entryCols+` FROM blacklist_entries WHERE id = ANY($1)
+		ORDER BY array_position($1, id)`, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+	var out []model.Entry
+
+	for rows.Next() {
+		e, err := s.scanEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+
+		out = append(out, e)
+	}
+
+	return out, rows.Err()
+}
+
+// SearchRowsAfter đọc một lô dòng cho index tìm kiếm, theo thứ tự id, sau afterID. Chỉ giải mã value.
+func (s *Store) SearchRowsAfter(ctx context.Context, afterID int64, limit int) ([]model.SearchRow, error) {
+	return s.searchRows(ctx, `id > $1 ORDER BY id LIMIT $2`, afterID, limit)
+}
+
+// SearchRowsByHash đọc trạng thái hiện tại của mọi dòng có value_hash trong hashes.
+func (s *Store) SearchRowsByHash(ctx context.Context, hashes []int64) ([]model.SearchRow, error) {
+	return s.searchRows(ctx, `value_hash = ANY($1)`, hashes)
+}
+
+func (s *Store) searchRows(ctx context.Context, cond string, args ...any) ([]model.SearchRow, error) {
+	if s.sealer == nil {
+		return nil, errNoSealer
+	}
+
+	// Cùng nguồn đọc với ChangesSince, để dòng đọc được không cũ hơn con trỏ change_log.
+	rows, err := s.read.Query(ctx, `SELECT id, value_hash, type, status, category, value_enc, key_version
+		FROM blacklist_entries WHERE `+cond, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+	var out []model.SearchRow
+
+	for rows.Next() {
+		var (
+			r       model.SearchRow
+			enc     []byte
+			version int16
+		)
+
+		if err := rows.Scan(&r.ID, &r.Hash, &r.Type, &r.Status, &r.Category, &enc, &version); err != nil {
+			return nil, err
+		}
+
+		if r.Value, err = s.sealer.OpenVersion(version, enc, seal.AADValue); err != nil {
+			return nil, fmt.Errorf("entry %d: %w", r.ID, err)
+		}
+
+		out = append(out, r)
 	}
 
 	return out, rows.Err()

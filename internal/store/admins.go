@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"vsf/internal/model"
 )
@@ -33,10 +36,13 @@ func (s *Store) CreateAdmin(ctx context.Context, email, passwordHash string, rol
 	}
 
 	defer tx.Rollback(ctx)
+	// Kiểm tra trùng ngay trong câu INSERT: email đã có thì không sinh dòng nào nên sequence không bị mất một ID
+	// (INSERT thường và ON CONFLICT đều lấy ID trước khi kiểm tra UNIQUE). UNIQUE vẫn chặn hai request trùng cùng lúc.
 	a, err := scanAdmin(tx.QueryRow(ctx, `INSERT INTO admins(email, password_hash, role)
-		VALUES ($1,$2,$3) RETURNING `+adminCols, strings.ToLower(strings.TrimSpace(email)), passwordHash, string(role)))
+		SELECT $1::text, $2::text, $3::text WHERE NOT EXISTS (SELECT 1 FROM admins WHERE email=$1::text)
+		RETURNING `+adminCols, strings.ToLower(strings.TrimSpace(email)), passwordHash, string(role)))
 	if err != nil {
-		if isUniqueViolation(err) {
+		if errors.Is(err, pgx.ErrNoRows) || isUniqueViolation(err) {
 			return model.Admin{}, ErrDuplicate
 		}
 
@@ -114,6 +120,75 @@ func (s *Store) UpdateAdmin(ctx context.Context, id int64, role model.Role, disa
 	return tx.Commit(ctx)
 }
 
+// RolePermissions trả về các quyền đã chỉnh theo vai trò (vai trò hoặc quyền chưa chỉnh thì không có trong map).
+func (s *Store) RolePermissions(ctx context.Context) (map[model.Role]map[string]bool, error) {
+	rows, err := s.write.Query(ctx, `SELECT role, perm, allowed FROM role_permissions`)
+	if err != nil {
+		return nil, err
+	}
+
+	defer rows.Close()
+
+	out := map[model.Role]map[string]bool{}
+
+	for rows.Next() {
+		var role, perm string
+
+		var allowed bool
+		if err := rows.Scan(&role, &perm, &allowed); err != nil {
+			return nil, err
+		}
+
+		if out[model.Role(role)] == nil {
+			out[model.Role(role)] = map[string]bool{}
+		}
+
+		out[model.Role(role)][perm] = allowed
+	}
+
+	return out, rows.Err()
+}
+
+// SetRolePermissions thay toàn bộ quyền đã chỉnh bằng perms (rỗng = về mặc định) và ghi audit trong cùng transaction.
+func (s *Store) SetRolePermissions(ctx context.Context, perms map[model.Role]map[string]bool, actor model.Actor) error {
+	tx, err := s.write.Begin(ctx)
+	if err != nil {
+		return err
+	}
+
+	defer tx.Rollback(ctx)
+
+	// Khóa bảng để hai admin cùng lưu thì lần sau thay trọn lần trước, không trộn lẫn. Đọc (GetSession) không bị chặn.
+	if _, err := tx.Exec(ctx, `LOCK TABLE role_permissions IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM role_permissions`); err != nil {
+		return err
+	}
+
+	var roles, ids []string
+
+	var allowed []bool
+
+	for role, m := range perms {
+		for id, ok := range m {
+			roles, ids, allowed = append(roles, string(role)), append(ids, id), append(allowed, ok)
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO role_permissions(role, perm, allowed)
+		SELECT * FROM unnest($1::text[], $2::text[], $3::bool[])`, roles, ids, allowed); err != nil {
+		return err
+	}
+
+	if err := s.writeAudit(ctx, tx, actor, "permissions.update", 0, map[string]any{"reset": len(ids) == 0, "roles": perms}); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
 // CreateSession lưu một phiên đăng nhập mới (chỉ lưu hash của token).
 func (s *Store) CreateSession(ctx context.Context, idHash []byte, adminID int64, csrf, ip, ua string, expires time.Time) error {
 	_, err := s.write.Exec(ctx, `INSERT INTO sessions(id_hash, admin_id, csrf_token, ip, user_agent, expires_at)
@@ -126,10 +201,11 @@ func (s *Store) GetSession(ctx context.Context, idHash []byte) (model.Session, e
 	var ss model.Session
 	var role string
 	err := s.write.QueryRow(ctx, `SELECT s.id_hash, s.admin_id, a.email, a.role, a.disabled, s.csrf_token,
-			s.created_at, s.last_seen_at, s.expires_at
+			s.created_at, s.last_seen_at, s.expires_at,
+			(SELECT jsonb_object_agg(p.perm, p.allowed) FROM role_permissions p WHERE p.role = a.role)
 		FROM sessions s JOIN admins a ON a.id = s.admin_id WHERE s.id_hash=$1`, idHash).
 		Scan(&ss.IDHash, &ss.AdminID, &ss.Email, &role, &ss.Disabled, &ss.CSRFToken,
-			&ss.CreatedAt, &ss.LastSeenAt, &ss.ExpiresAt)
+			&ss.CreatedAt, &ss.LastSeenAt, &ss.ExpiresAt, &ss.Perms)
 
 	ss.Role = model.Role(role)
 	return ss, mapNotFound(err)

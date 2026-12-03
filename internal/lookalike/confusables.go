@@ -94,6 +94,10 @@ func parseCodepoints(s string) ([]rune, error) {
 	return out, nil
 }
 
+// extraConfusables bổ sung confusables.txt, vốn xếp các chữ này thành nhóm riêng chứ không gộp với chữ Latin: prototype của
+// ь, к (và κ), м, т. Mục đã có trong file Unicode thì giữ theo file.
+var extraConfusables = map[rune]string{'ƅ': "b", 'ĸ': "k", 'ʍ': "m", 'ᴛ': "t"}
+
 // buildTable tính bao đóng: f(r) = fold(map(NFD(r))) lặp tới điểm bất động, trong đó fold = hạ chữ thường
 // + bỏ dấu kết hợp. Độ phức tạp O(N * L * maxClosure) với N ~ 6.7k mục, L độ dài prototype (thường 1-3):
 // vài ms, chạy MỘT lần lúc khởi động.

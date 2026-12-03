@@ -358,6 +358,7 @@ Tầng HTTP (chi router): API công khai `/v1/check`, portal admin (HTMX), middl
 - `func redirectToLogin(w, r)` — chuyển về trang đăng nhập (dùng `HX-Redirect` nếu là HTMX).
 - `func (h *Handler) requireSession(next http.Handler) http.Handler` — yêu cầu phiên đăng nhập hợp lệ.
 - `func requireRole(min model.Role) func(http.Handler) http.Handler` — yêu cầu vai trò tối thiểu `min`.
+- `func (h *Handler) requirePerm(ids ...string) func(http.Handler) http.Handler` — yêu cầu có ít nhất một trong các quyền `ids`.
 - `func sameOrigin(r *http.Request) bool` — `Origin` cùng nguồn với server (chống CSRF).
 - `func (h *Handler) csrfProtect(next http.Handler) http.Handler` — kiểm tra token CSRF cho request ghi.
 - `func (h *Handler) clearCookie(w http.ResponseWriter)` — xóa cookie phiên trên trình duyệt.
@@ -379,6 +380,12 @@ Tầng HTTP (chi router): API công khai `/v1/check`, portal admin (HTMX), middl
 **internal/handler/admin_entries.go** — CRUD entry + trang "Check thử".
 - `func actorOf(id int64, email, ip string) model.Actor` — tạo `Actor` từ ID/email/IP admin (ghi audit).
 - `func (h *Handler) listEntries(w, r)` — danh sách entry theo bộ lọc và trang.
+- `func (h *Handler) searchEntries(w http.ResponseWriter, r *http.Request)` — tìm entry (POST), kèm bộ lọc của danh sách.
+- `func (h *Handler) showEntries(w http.ResponseWriter, r *http.Request, q url.Values, raw string)` — dựng bảng cho cả danh sách và tìm kiếm.
+- `func newPager(page, total int64, size int) pager` — tính trang hiện tại, tổng số trang và các số trang hiển thị.
+- `func (h *Handler) countEntries(ctx context.Context, f store.ListFilter) (int64, error)` — tổng số theo bộ lọc, cache 15 giây khi đếm chậm.
+- `func (h *Handler) listPage(ctx context.Context, d *entriesData, f store.ListFilter, page int64, q url.Values) error` — đọc một trang: keyset cho trang kề, OFFSET khi nhảy trang.
+- `func (h *Handler) searchPage(ctx context.Context, d *entriesData, f store.ListFilter, raw string, page int64) error` — đọc một trang kết quả tìm: chính xác, chứa chuỗi, nhìn giống.
 - `func (h *Handler) renderForm(w, r, f entryForm)` — hiển thị lại form kèm lỗi.
 - `func (h *Handler) renderFormStatus(w, r, code int, f entryForm)` — như trên với mã HTTP tùy chọn (409 khi trùng entry khác).
 - `func (h *Handler) newEntryForm(w, r)` — form thêm entry mới.
@@ -417,6 +424,7 @@ Tầng HTTP (chi router): API công khai `/v1/check`, portal admin (HTMX), middl
 **internal/handler/admin_manage.go** — Audit, người dùng admin, API key.
 - `func (h *Handler) auditPage(w, r)` — trang nhật ký audit.
 - `func (h *Handler) usersPage(w, r)` — trang quản lý người dùng.
+- `func (h *Handler) permissionsPage(w, r)` / `permissionsSave(w, r)` — xem và lưu bảng quyền theo vai trò.
 - `func (h *Handler) renderUsers(w, r, status int, errMsg string)` — hiển thị lại trang người dùng kèm trạng thái/lỗi.
 - `func (h *Handler) userCreate(w, r)` — tạo tài khoản admin mới từ form.
 - `func (h *Handler) userUpdate(w, r)` — đổi vai trò hoặc khóa/mở khóa tài khoản.
@@ -474,6 +482,7 @@ Kiểu dữ liệu miền (Entry, APIKey, Admin, Session, Change, Actor…) và 
 - `func (r Role) Level() int` — mức quyền dạng số của vai trò (0 = không hợp lệ).
 - `func (r Role) AtLeast(min Role) bool` — vai trò có ít nhất quyền `min` không.
 - `func ValidRole(r Role) bool` — vai trò có hợp lệ (mức quyền > 0) không.
+- `func (r Role) Allowed(id string, overrides map[string]bool) bool` — vai trò có quyền `id` không.
 
 ### internal/normalize
 Chuẩn hóa số điện thoại / URL / tên miền thành khóa tra cứu (hash + blind index), chống các cách viết lách luật.
@@ -482,6 +491,9 @@ Chuẩn hóa số điện thoại / URL / tên miền thành khóa tra cứu (ha
 - `func NormalizeEntry(t Type, m MatchType, raw, region string) (Key, error)` — chuẩn hóa giá trị khi tạo/nhập entry và trả `Key`.
 - `func Candidates(t Type, raw, region string) (string, []Key, error)` — giá trị đã chuẩn hóa + danh sách khóa ứng viên để tra cứu (exact, domain cha, prefix path…).
 - `func CanonicalURLValue(m MatchType, stored string) (string, error)` — chuẩn hóa lại giá trị URL đã lưu theo luật hiện tại (dùng cho migration một lần sau khi đổi luật path, M9).
+
+**internal/normalize/detect.go** (phần tìm kiếm)
+- `func PartialNeedles(raw, region string) (url, phone string)` — chuỗi con cần tìm trong URL và trong số E.164.
 
 **internal/normalize/key.go**
 - `func invalidf(format string, args ...any) error` — tạo lỗi đầu vào không hợp lệ (bọc `ErrInvalid`).
@@ -510,6 +522,29 @@ Chuẩn hóa số điện thoại / URL / tên miền thành khóa tra cứu (ha
 Test quy mô lớn + chaos (build tag `scale`, không chạy trong `go test ./...` thường). **Không có hàm mã nguồn** — chỉ có file test (xem Phần B).
 
 **internal/scaletest/doc.go** — chỉ chứa comment mô tả package và cách chạy (`scripts/scale-test.sh`). *0 hàm.*
+
+### internal/search
+Index tìm một phần giá trị trong RAM cho trang admin (đường check không dùng).
+
+**internal/search/search.go**
+- `func New(src Source, log *slog.Logger, maxRows int) *Index` — tạo index rỗng.
+- `func (x *Index) Ready() bool` — index đã dùng được chưa (nil = tắt).
+- `func (x *Index) Run(ctx context.Context)` — vòng nền dựng index và bám change_log.
+- `func (x *Index) step(ctx context.Context) error` — một bước: dựng, dựng lại hoặc đồng bộ.
+- `func (x *Index) build(ctx context.Context) error` — đọc cả bảng thành base và look mới.
+- `func (x *Index) sync(ctx context.Context) error` — áp các thay đổi sau con trỏ change_log.
+- `func (x *Index) apply(ctx context.Context, changes []model.Change) error` — đọc lại các hash đã đổi và thay lớp delta.
+- `func (x *Index) Search(ctx context.Context, q Query) (exact, similar []int64, err error)` — id các dòng chứa chuỗi tìm (exact) và chỉ nhìn giống (similar).
+- `func (c *chunk) scan(q *Query, emit func(i int))` — (Index và chunk cùng có hàm scan) quét một danh sách chunk, bỏ dòng đã đổi.
+- `func (c *chunk) find(q *Query, needle string, kind uint8, emit func(i int))` — tìm một chuỗi con trong chunk.
+- `func (q *Query) compile()` — đổi bộ lọc của Query thành mặt nạ meta.
+- `func metaOf(typ, status, category string) uint8` — gói type, status, category vào một byte.
+- `func (c *chunk) put(r model.SearchRow, text string, meta uint8)` — ghi một dòng vào chunk.
+- `func (c *chunk) add(r model.SearchRow)` — thêm giá trị chữ thường vào chunk.
+- `func (c *chunk) addLook(r model.SearchRow)` — thêm skeleton của host có thể là chữ giả.
+- `func lookFold(host string) string` — skeleton mở rộng dùng để so nhìn giống.
+- `func lookNeedle(s string) string` — chuỗi tìm ở dạng nhìn giống, rỗng nếu không nên tìm.
+- `func minus(a, b []int64) []int64` — hiệu của hai danh sách id tăng dần.
 
 ### internal/seal
 Bảo vệ dữ liệu ở trạng thái lưu trữ: AES-256-GCM (mã hóa) + HMAC-SHA256 có pepper (blind index), khóa dẫn xuất bằng HKDF, hỗ trợ xoay khóa.
@@ -584,6 +619,7 @@ Tầng Postgres (pgx): entries mã hóa + partition, admin/phiên, API key, audi
 - `func (s *Store) CreateAdmin(ctx, email, passwordHash string, role model.Role, actor model.Actor) (model.Admin, error)` — tạo admin + ghi audit.
 - `func (s *Store) GetAdminByEmail(ctx, email string) (model.Admin, error)` — tìm theo email (`ErrNotFound` nếu không có).
 - `func (s *Store) ListAdmins(ctx) ([]model.Admin, error)` — liệt kê admin.
+- `func (s *Store) RolePermissions(ctx)` / `SetRolePermissions(ctx, perms, actor)` — đọc / thay quyền đã chỉnh (kèm audit).
 - `func (s *Store) UpdateAdmin(ctx, id int64, role model.Role, disabled bool, actor model.Actor) error` — đổi vai trò/khóa tài khoản + audit.
 - `func (s *Store) CreateSession(ctx, idHash []byte, adminID int64, csrf, ip, ua string, expires time.Time) error` — lưu phiên mới (chỉ hash token).
 - `func (s *Store) GetSession(ctx, idHash []byte) (model.Session, error)` — tìm phiên còn hiệu lực.
@@ -626,7 +662,13 @@ Tầng Postgres (pgx): entries mã hóa + partition, admin/phiên, API key, audi
 - `func (s *Store) UpdateEntry(ctx, id int64, in model.EntryInput, actor model.Actor) (model.Entry, error)` — cập nhật metadata và (tùy chọn) status, không đổi giá trị.
 - `func (s *Store) UpdateEntryKey(ctx, id, in, newKey *normalize.Key, actor) (model.Entry, error)` — như trên nhưng cho đổi cả giá trị (chuyển partition: DELETE + INSERT cùng id trong MỘT transaction; trùng → `ErrDuplicate`).
 - `func (s *Store) DeleteEntry(ctx, id int64, actor model.Actor) error` — xóa entry + ghi change_log cho hash.
-- `func (s *Store) ListEntries(ctx, f ListFilter) ([]model.Entry, int64, error)` — liệt kê theo bộ lọc, phân trang keyset.
+- `func (s *Store) ListEntries(ctx, f ListFilter) ([]model.Entry, int64, error)` — liệt kê theo bộ lọc, phân trang keyset (`Back` đọc ngược, `Offset` khi nhảy trang).
+- `func (f ListFilter) where() (where []string, args []any)` — điều kiện lọc chung của danh sách và đếm.
+- `func (s *Store) CountEntries(ctx context.Context, f ListFilter) (n int64, err error)` — đếm chính xác theo bộ lọc.
+- `func (s *Store) EntriesByID(ctx context.Context, ids []int64) ([]model.Entry, error)` — đọc entry theo id, giữ thứ tự.
+- `func (s *Store) SearchRowsAfter(ctx context.Context, afterID int64, limit int) ([]model.SearchRow, error)` — đọc một lô dòng cho index tìm kiếm.
+- `func (s *Store) SearchRowsByHash(ctx context.Context, hashes []int64) ([]model.SearchRow, error)` — đọc lại các dòng theo value_hash cho index.
+- `func (s *Store) searchRows(ctx context.Context, cond string, args ...any) ([]model.SearchRow, error)` — phần chung của hai hàm trên.
 - `func (s *Store) FindMatches(ctx, keys []normalize.Key) ([]model.Entry, error)` — entry khớp danh sách khóa đã băm, bỏ qua entry hết hạn (dùng khi Bloom báo "có thể có").
 - `func (s *Store) FindMatchesPrimary(ctx, keys []normalize.Key) ([]model.Entry, error)` — như trên nhưng đọc primary (khi replica có thể đang trễ, F6).
 - `func (s *Store) findMatches(ctx, db *pgxpool.Pool, keys) ([]model.Entry, error)` — phần chung của hai hàm trên, chạy trên pool cho trước.
@@ -1074,6 +1116,11 @@ Test dùng Postgres/Redis thật (xem `deploy/docker-compose.test.yml`); các fi
 **startup_test.go** (2 test · 2 hàm phụ trợ) — [scale] Thời gian khởi động và rolling deploy ở quy mô lớn.
   - `TestScaleStartup`, `TestScaleRollingDeploy`
 
+
+### internal/search
+
+**search_test.go** — tìm và đồng bộ, nhóm nhìn giống, bảng quá lớn, đối chiếu với quét từng dòng.
+  - `TestSearchAndSync`, `TestSimilar`, `TestTooLarge`, `TestSearchMatchesNaive`, `BenchmarkSearch4M`
 
 ### internal/seal
 

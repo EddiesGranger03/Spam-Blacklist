@@ -1,0 +1,29 @@
+{{define "content"}}
+<h1>Phân quyền</h1>
+<p class="muted">Bỏ tick để ẩn màn hình hoặc nút với vai trò đó; server cũng chặn luôn đường dẫn tương ứng. Có hiệu lực ngay ở lần bấm
+  tiếp theo, không cần đăng nhập lại. Vai trò của từng người đổi ở trang <a href="/admin/users">Người dùng</a>.</p>
+<form method="post" action="/admin/permissions">
+  <input type="hidden" name="csrf_token" value="{{.CSRF}}">
+  <table>
+    <thead><tr><th>Màn hình</th><th>Quyền</th>{{range .Data.Roles}}<th>{{.}}</th>{{end}}<th>admin</th></tr></thead>
+    <tbody>
+    {{range $row := .Data.Rows}}
+      <tr>
+        <td>{{.Screen}}</td>
+        <td>{{.Label}}{{with .NeedsLabel}}<br><span class="muted small">cần có quyền “{{.}}”</span>{{end}}</td>
+        {{range .Cells}}<td><input type="checkbox" name="perm" value="{{.Role}}:{{$row.ID}}" aria-label="{{.Role}}: {{$row.Label}}" {{if .Allowed}}checked{{end}}></td>{{end}}
+        <td><input type="checkbox" checked disabled aria-label="admin: {{.Label}}"></td>
+      </tr>
+    {{end}}
+      <tr>
+        <td>Người dùng, Phân quyền, Live Inspector</td>
+        <td>Chỉ admin<br><span class="muted small">không mở cho vai trò khác, vì ai có quyền này sẽ tự nâng quyền được hoặc xem được request của người khác</span></td>
+        {{range .Data.Roles}}<td><input type="checkbox" disabled aria-label="{{.}}: chỉ admin"></td>{{end}}
+        <td><input type="checkbox" checked disabled aria-label="admin: chỉ admin"></td>
+      </tr>
+    </tbody>
+  </table>
+  <p><button type="submit" class="primary">Lưu</button>
+    <button type="submit" name="reset" value="1">Về mặc định</button></p>
+</form>
+{{end}}

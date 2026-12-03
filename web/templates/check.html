@@ -1,8 +1,9 @@
 {{define "content"}}
 <h1>Check thử</h1>
 <p class="muted">Chạy đúng đường check của API thật (chuẩn hóa → Bloom → cache → DB).</p>
-<form class="filters" hx-post="/admin/check" hx-target="#result">
+<form class="filters" hx-post="/admin/check" hx-target="#result" data-lookup>
   <select name="type">
+    <option value="auto" {{if eq .Data.Type "auto"}}selected{{end}}>Tự nhận diện</option>
     <option value="phone" {{if eq .Data.Type "phone"}}selected{{end}}>Số điện thoại</option>
     <option value="url" {{if eq .Data.Type "url"}}selected{{end}}>URL</option>
   </select>
@@ -15,10 +16,12 @@
 {{define "check_result"}}
 {{if .Data.Err}}
   <div class="flash err">{{.Data.Err}}</div>
+  {{with .Data.Lookup.Suggest}}<p>Có phải bạn muốn tìm: {{range .}}<button type="button" class="link mono" data-suggest="{{.}}">{{.}}</button> {{end}}</p>{{end}}
 {{else}}
+  {{if .Data.Lookup.Type}}<p class="muted">Tự nhận diện: <strong>{{.Data.Lookup.TypeLabel}}</strong></p>{{end}}
   {{with .Data.Result}}
     {{if .Whitelisted}}
-      <div class="flash ok"><strong>WHITELIST</strong> – ngoại lệ, không bị chặn ({{.Match.Category}}, risk {{.Match.RiskScore}})</div>
+      <div class="flash ok"><strong>WHITELIST</strong> – ngoại lệ, không bị chặn</div>
       <p>Khớp entry <strong>#{{.Match.EntryID}}</strong> ({{.Match.MatchType}}: <span class="mono">{{.Match.MatchedValue}}</span>)</p>
     {{else if .Blacklisted}}
       <div class="flash err"><strong>BỊ BLACKLIST</strong> – {{.Match.Category}}, risk {{.Match.RiskScore}}</div>

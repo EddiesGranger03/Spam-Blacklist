@@ -16,6 +16,7 @@ func main() {
 	urlRatio := flag.Float64("url", 0.3, "tỉ lệ dòng URL (còn lại là SĐT)")
 	seed := flag.Int64("seed", 1, "seed ngẫu nhiên")
 	urlShapes := flag.Bool("url-shapes", false, "URL đa dạng: 40% domain, 40% prefix nhiều tầng, 20% exact có query (thay vì chỉ domain)")
+	homoglyph := flag.Bool("homoglyph", false, "chỉ sinh domain giả mạo thương hiệu bằng ký tự nhìn giống (faceb00k.com, fаcebook.com)")
 	flag.Parse()
 
 	f, err := os.Create(*out)
@@ -30,6 +31,17 @@ func main() {
 	rng := rand.New(rand.NewSource(*seed)) // #nosec G404 -- sinh dữ liệu giả để test, cần tái lập được theo seed
 	cats := []string{"spam", "scam", "phishing", "malware", "telemarketing"}
 	fmt.Fprintln(w, "type,value,match_type,category,risk_score,source,note")
+
+	if *homoglyph {
+		written, err := writeHomoglyphs(w, *n)
+		if err != nil {
+			log.Print(err)
+		}
+
+		log.Printf("đã ghi %d domain giả mạo vào %s", written, *out)
+
+		return
+	}
 
 	for i := 0; i < *n; i++ {
 		cat, risk := cats[rng.Intn(len(cats))], 30+rng.Intn(70)

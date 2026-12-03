@@ -14,17 +14,14 @@
 <header class="nav">
   <strong class="brand">VSF Blacklist</strong>
   <nav>
-    <a href="/admin/entries" {{if eq .Active "entries"}}class="active"{{end}}>Blacklist</a>
-    <a href="/admin/check" {{if eq .Active "check"}}class="active"{{end}}>Check thử</a>
-    {{if .CanEdit}}
-    <a href="/admin/import" {{if eq .Active "import"}}class="active"{{end}}>Import/Export</a>
-    <a href="/admin/audit" {{if eq .Active "audit"}}class="active"{{end}}>Audit log</a>
-    <a href="/admin/ai" {{if eq .Active "ai"}}class="active"{{end}}>AI{{with .AIOpen}} <span class="tag warn" title="Thông báo AI chưa xử lý">{{.}}</span>{{end}}</a>
-    {{end}}
-    {{if .IsAdmin}}
-    <a href="/admin/users" {{if eq .Active "users"}}class="active"{{end}}>Người dùng</a>
-    <a href="/admin/apikeys" {{if eq .Active "apikeys"}}class="active"{{end}}>API keys</a>
-    {{end}}
+    {{if .Can "entries.view"}}<a href="/admin/entries" {{if eq .Active "entries"}}class="active"{{end}}>Blacklist</a>{{end}}
+    {{if .Can "check"}}<a href="/admin/check" {{if eq .Active "check"}}class="active"{{end}}>Check thử</a>{{end}}
+    {{if or (.Can "import") (.Can "export")}}<a href="/admin/import" {{if eq .Active "import"}}class="active"{{end}}>Import/Export</a>{{end}}
+    {{if .Can "audit"}}<a href="/admin/audit" {{if eq .Active "audit"}}class="active"{{end}}>Audit log</a>{{end}}
+    {{if .Can "ai.view"}}<a href="/admin/ai" {{if eq .Active "ai"}}class="active"{{end}}>AI{{with .AIOpen}} <span class="tag warn" title="Thông báo AI chưa xử lý">{{.}}</span>{{end}}</a>{{end}}
+    {{if .IsAdmin}}<a href="/admin/users" {{if eq .Active "users"}}class="active"{{end}}>Người dùng</a>{{end}}
+    {{if .IsAdmin}}<a href="/admin/permissions" {{if eq .Active "permissions"}}class="active"{{end}}>Phân quyền</a>{{end}}
+    {{if .Can "apikeys"}}<a href="/admin/apikeys" {{if eq .Active "apikeys"}}class="active"{{end}}>API keys</a>{{end}}
   </nav>
   <form method="post" action="/admin/logout" class="logout">
     <input type="hidden" name="csrf_token" value="{{.CSRF}}">

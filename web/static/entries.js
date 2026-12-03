@@ -44,3 +44,51 @@ document.addEventListener('input', function (e) {
 document.addEventListener('change', function (e) {
   if (e.target.form && e.target.form.querySelector('#match-hint')) vsfMatchHint(e.target.form);
 });
+
+// Entry form: a WHITELIST entry has no threat category, so lock Category (none) and Risk (0). Back to BLACKLIST the fields
+// unlock with what was chosen before, or empty (both are required). The server applies the same rule in parseEntryForm.
+function vsfLockWhitelist(form) {
+  var white = form.elements.status.value === 'WHITELIST';
+  [[form.elements.category, 'none'], [form.elements.risk_score, '0']].forEach(function (pair) {
+    var field = pair[0];
+    if (white === field.disabled) return;
+    if (white) field.dataset.prev = field.value;
+    field.value = white ? pair[1] : field.dataset.prev || '';
+    field.disabled = white;
+  });
+}
+
+// List filter: disable the categories that cannot occur with the chosen status, and reset one already selected.
+function vsfLimitCategories(form) {
+  var status = form.elements.status.value;
+  var category = form.elements.category;
+  var current = category.value;
+  Array.prototype.forEach.call(category.options, function (o) {
+    o.disabled = o.value !== '' &&
+      ((status === 'WHITELIST' && o.value !== 'none') || (status === 'BLACKLIST' && o.value === 'none'));
+    if (o.disabled && o.value === current) category.value = '';
+  });
+}
+
+// Capture phase: runs before htmx reads the filter form on the same change event.
+document.addEventListener('change', function (e) {
+  if (e.target.name !== 'status' || !e.target.form) return;
+  if (e.target.form.id === 'entry-form') vsfLockWhitelist(e.target.form);
+  if (e.target.form.id === 'entry-filters') vsfLimitCategories(e.target.form);
+}, true);
+
+// Changing a filter while search results are shown repeats the search (POST) instead of silently dropping it.
+document.addEventListener('htmx:configRequest', function (e) {
+  if (e.target.id !== 'entry-filters' || !document.getElementById('search-active')) return;
+  e.preventDefault();
+  document.getElementById('entry-search').requestSubmit();
+});
+
+// "Có phải bạn muốn tìm": put the suggested domain in the search/check box and submit that form.
+document.addEventListener('click', function (e) {
+  var button = e.target.closest('[data-suggest]');
+  var form = document.querySelector('form[data-lookup]');
+  if (!button || !form) return;
+  (form.elements.q || form.elements.value).value = button.dataset.suggest;
+  form.requestSubmit();
+});

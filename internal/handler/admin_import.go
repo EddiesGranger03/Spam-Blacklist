@@ -30,6 +30,7 @@ const maxUploadBytes = 2 << 30
 type importJob struct {
 	ID       string
 	Actor    model.Actor
+	Status   string // status của các dòng mới; "" = BLACKLIST
 	Started  time.Time
 	rows     atomic.Int64
 	mu       sync.Mutex
@@ -37,6 +38,7 @@ type importJob struct {
 	Finished time.Time
 	Inserted int64
 	Updated  int64
+	Skipped  int64
 	Rejected int64
 	Errors   []string
 	Err      string
@@ -46,7 +48,8 @@ type importView struct {
 	ID                      string
 	State                   string
 	Rows, Inserted, Updated int64
-	Rejected                int64
+	Rejected, Skipped       int64
+	Whitelist               bool
 	Errors                  []string
 	Err                     string
 	Started, Finished       time.Time
@@ -58,7 +61,7 @@ func (j *importJob) view() importView {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return importView{ID: j.ID, State: j.State, Rows: j.rows.Load(), Inserted: j.Inserted, Updated: j.Updated,
-		Rejected: j.Rejected, Errors: append([]string(nil), j.Errors...), Err: j.Err,
+		Rejected: j.Rejected, Skipped: j.Skipped, Whitelist: j.Status == model.StatusWhitelist, Errors: append([]string(nil), j.Errors...), Err: j.Err,
 		Started: j.Started, Finished: j.Finished, Running: j.State == "running"}
 }
 
@@ -180,7 +183,19 @@ func (it *csvIterator) Next() (store.ImportRow, bool) {
 			continue
 		}
 
-		in := model.EntryInput{Category: it.field(rec, "category"), Source: it.field(rec, "source"), Note: it.field(rec, "note")}
+		// CSV không có cột status: admin chọn cho cả file, mặc định BLACKLIST. Ghi rõ để Validate loại category "none" khi nạp
+		// BLACKLIST (dòng WHITELIST đã export). Ngược lại, category đe dọa khi nạp WHITELIST là dấu hiệu chọn nhầm file.
+		status, category := it.job.Status, it.field(rec, "category")
+		if status == "" {
+			status = model.StatusBlacklist
+		}
+
+		if status == model.StatusWhitelist && category != "" && category != model.CategoryNone {
+			it.reject("nạp WHITELIST chỉ nhận category trống hoặc none, không nhận " + category)
+			continue
+		}
+
+		in := model.EntryInput{Status: status, Category: category, Source: it.field(rec, "source"), Note: it.field(rec, "note")}
 
 		if s := it.field(rec, "risk_score"); s != "" {
 			n, err := strconv.Atoi(s)
@@ -229,7 +244,7 @@ func (h *Handler) importStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var defaultType, tmpPath string
+	var defaultType, status, tmpPath string
 
 	for {
 		part, err := mr.NextPart()
@@ -247,6 +262,10 @@ func (h *Handler) importStart(w http.ResponseWriter, r *http.Request) {
 		case "default_type":
 			b, _ := io.ReadAll(io.LimitReader(part, 16))
 			defaultType = strings.TrimSpace(string(b))
+
+		case "status":
+			b, _ := io.ReadAll(io.LimitReader(part, 16))
+			status = strings.TrimSpace(string(b))
 
 		case "file":
 			f, err := os.CreateTemp("", "vsf-import-*.csv")
@@ -281,9 +300,15 @@ func (h *Handler) importStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if status != "" && status != model.StatusBlacklist && status != model.StatusWhitelist {
+		h.cleanup(tmpPath)
+		http.Error(w, "Status không hợp lệ.", http.StatusBadRequest)
+		return
+	}
+
 	idb := make([]byte, 8)
 	_, _ = rand.Read(idb)
-	job := &importJob{ID: hex.EncodeToString(idb), Actor: h.actorFrom(r), Started: time.Now(), State: "running"}
+	job := &importJob{ID: hex.EncodeToString(idb), Actor: h.actorFrom(r), Status: status, Started: time.Now(), State: "running"}
 	h.jobs.add(job)
 	go h.guardImport(job, func() { h.runImport(job, tmpPath, defaultType) })
 
@@ -334,7 +359,7 @@ func (h *Handler) runImport(job *importJob, path, defaultType string) {
 		job.mu.Lock()
 		defer job.mu.Unlock()
 		job.Finished = time.Now()
-		job.Inserted, job.Updated = res.Inserted, res.Updated
+		job.Inserted, job.Updated, job.Skipped = res.Inserted, res.Updated, res.Skipped
 
 		if err != nil {
 			job.State, job.Err = "failed", err.Error()
@@ -357,9 +382,9 @@ func (h *Handler) runImport(job *importJob, path, defaultType string) {
 		return
 	}
 
-	res, err := h.Store.ImportWith(ctx, it, job.Actor, store.ImportOptions{Progress: func(r store.ImportResult) {
+	res, err := h.Store.ImportWith(ctx, it, job.Actor, store.ImportOptions{Status: job.Status, Progress: func(r store.ImportResult) {
 		job.mu.Lock()
-		job.Inserted, job.Updated = r.Inserted, r.Updated
+		job.Inserted, job.Updated, job.Skipped = r.Inserted, r.Updated, r.Skipped
 		job.mu.Unlock()
 	}})
 	if err == nil {
@@ -460,6 +485,11 @@ func (h *Handler) exportCSV(w http.ResponseWriter, r *http.Request) {
 		}
 
 		for _, e := range batch {
+			// Dòng WHITELIST cũ (trước luật none/0) còn mang category thật; xuất nguyên thì import lại sẽ tạo BLACKLIST.
+			if e.Status == model.StatusWhitelist {
+				e.Category, e.RiskScore = model.CategoryNone, 0
+			}
+
 			exp := ""
 
 			if e.ExpiresAt != nil {

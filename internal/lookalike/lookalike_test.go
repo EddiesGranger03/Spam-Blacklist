@@ -292,3 +292,31 @@ func BenchmarkBuildTable(b *testing.B) {
 		_ = buildTable(raw)
 	}
 }
+
+// TestExtraConfusables: chữ Cyrillic/Hy Lạp mà confusables.txt xếp riêng, và số 1 thay chữ i.
+func TestExtraConfusables(t *testing.T) {
+	d := detector(t)
+
+	for _, tc := range []struct {
+		host, of string
+		reason   Reason
+	}{
+		{"vietcoмbank.com.vn", "vietcombank.com.vn", ReasonConfusable},
+		{"тiktok.com", "tiktok.com", ReasonConfusable},
+		{"тікток.com", "tiktok.com", ReasonConfusable}, // toàn Cyrillic, không trộn script
+		{"faceьook.net", "facebook.com", ReasonConfusable},
+		{"faceb00κ.com", "facebook.com", ReasonConfusable},
+		{"1nstagram.com", "instagram.com", ReasonConfusable},
+		{"t1ktok.xyz", "tiktok.com", ReasonConfusable},
+		{"login-1nstagram.com", "instagram.com", ReasonCombo},
+		{"1nstagram.com.evil.net", "instagram.com", ReasonSubdomain},
+		{"instagram.com", "", ""},
+		{"lnstagram.com", "", ""}, // không có số 1: giữ như trước
+		{"кино.com", "", ""},
+		{"молоко.com", "", ""},
+	} {
+		if f := d.CheckHost(host(t, tc.host)); f.Of != tc.of || f.Reason != tc.reason {
+			t.Errorf("%s: got %+v, want %s %s", tc.host, f, tc.of, tc.reason)
+		}
+	}
+}

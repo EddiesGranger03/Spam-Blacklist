@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"mime/multipart"
@@ -13,6 +14,8 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +33,7 @@ import (
 	"vsf/internal/model"
 	"vsf/internal/normalize"
 	"vsf/internal/seal"
+	"vsf/internal/search"
 	"vsf/internal/store"
 )
 
@@ -622,6 +626,262 @@ func mustNormalize(t *testing.T, typ, mt, v string) normalize.Key {
 	return k
 }
 
+// ---- tìm kiếm, tự nhận diện, khóa WHITELIST ---------------------------------------------------------------------
+
+func TestAppEntriesSearch(t *testing.T) {
+	a := newApp(t)
+	viewer := a.login(a.user(model.RoleViewer))
+	label := uniq("shop")
+	phone := phone9()
+
+	add := func(typ, mt, v, status string) model.Entry {
+		t.Helper()
+
+		e, err := a.st.CreateEntry(context.Background(), mustNormalize(t, typ, mt, v),
+			model.EntryInput{Status: status, Category: "scam", RiskScore: 70}, model.Actor{Email: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return e
+	}
+
+	ph := add("phone", "exact", phone, model.StatusBlacklist)
+	dom := add("url", "domain", label+".com", model.StatusBlacklist)
+	pre := add("url", "prefix", label+".com/a", model.StatusWhitelist)
+	add("url", "domain", label+".vn", model.StatusBlacklist)
+
+	row := func(e model.Entry) string { return fmt.Sprintf("<td>%d</td>", e.ID) }
+	full := "https://www." + label + ".com/a/b?x=1"
+	sortLink := `hx-get="/admin/entries?`
+
+	for _, tc := range []struct {
+		name      string
+		form      url.Values
+		want, not []string
+	}{
+		{"phone", url.Values{"q": {" " + phone + " "}}, []string{row(ph), "Số điện thoại"}, []string{row(dom), sortLink, "Trang sau"}},
+		{"url with covering rules", url.Values{"q": {full}}, []string{row(dom), row(pre)}, []string{row(ph)}},
+		{"explicit type", url.Values{"q": {full}, "type": {"url"}}, []string{row(dom)}, nil},
+		{"status filter", url.Values{"q": {full}, "status": {"WHITELIST"}, "category": {"scam"}}, []string{row(pre)}, []string{row(dom)}},
+		{"category filter", url.Values{"q": {full}, "category": {"phishing"}}, []string{"Không có bản ghi nào"}, []string{row(dom)}},
+		{"sort is kept", url.Values{"q": {full}, "dir": {"asc"}}, []string{`form="entry-filters" value="asc"`}, nil},
+		{"bare label", url.Values{"q": {strings.ToUpper(label)}}, []string{"Có phải bạn muốn tìm", `data-suggest="` + label + `.com"`,
+			`data-suggest="` + label + `.vn"`}, []string{label + ".net", "<table>"}},
+		{"unknown bare label", url.Values{"q": {label + "x"}}, []string{"tên trần"}, []string{"Có phải bạn"}},
+		{"bad phone", url.Values{"q": {"12"}, "type": {""}}, []string{"Số điện thoại không hợp lệ"}, []string{"<table>"}},
+		{"not a phone", url.Values{"q": {"!!!"}, "type": {"phone"}}, []string{"Số điện thoại không hợp lệ"}, nil},
+		{"bad url", url.Values{"q": {"http://"}}, []string{"URL không hợp lệ"}, nil},
+		{"email", url.Values{"q": {"a@b.com"}}, []string{"Không nhận ra"}, nil},
+		{"empty q", url.Values{"q": {"  "}}, []string{"<table>", sortLink}, []string{"search-active"}},
+	} {
+		r := viewer.do("POST", "/admin/entries/search", tc.form, htmx)
+		if r.Code != 200 || strings.Contains(r.Body, "<html") || r.Header.Get("HX-Push-Url") != "" {
+			t.Fatalf("%s: %d %.200s", tc.name, r.Code, r.Body)
+		}
+
+		for _, s := range tc.want {
+			if !strings.Contains(r.Body, s) {
+				t.Errorf("%s: missing %q", tc.name, s)
+			}
+		}
+
+		for _, s := range tc.not {
+			if strings.Contains(r.Body, s) {
+				t.Errorf("%s: unexpected %q", tc.name, s)
+			}
+		}
+	}
+
+	// Không htmx: cả trang. Thiếu CSRF: 403.
+	if r := viewer.do("POST", "/admin/entries/search", url.Values{"q": {phone}}, nil); r.Code != 200 || !strings.Contains(r.Body, "<html") ||
+		!strings.Contains(r.Body, row(ph)) {
+		t.Errorf("full page search: %d", r.Code)
+	}
+
+	noCSRF := &session{a: a, c: viewer.c}
+	if r := noCSRF.do("POST", "/admin/entries/search", url.Values{"q": {phone}}, htmx); r.Code != 403 {
+		t.Errorf("search without csrf: %d", r.Code)
+	}
+
+	// Inspector vẫn ghi request nhưng không giữ giá trị tìm.
+	seen := false
+
+	for _, rec := range a.h.Inspector.GetRecent(0, "", "", "", "") {
+		if rec.Path != "/admin/entries/search" {
+			continue
+		}
+
+		seen = true
+
+		if s := fmt.Sprintf("%+v", rec); strings.Contains(s, phone) || strings.Contains(s, label) || strings.Contains(s, "q=") {
+			t.Errorf("inspector kept the search value: %s", s)
+		}
+	}
+
+	if !seen {
+		t.Error("search requests must still be recorded")
+	}
+}
+
+func TestAppCheckAutoDetect(t *testing.T) {
+	a := newApp(t)
+	viewer := a.login(a.user(model.RoleViewer))
+	ctx := context.Background()
+	label := uniq("auto")
+	phone, white := phone9(), "0906"+fmt.Sprintf("%06d", (time.Now().UnixNano()/17)%1_000_000)
+
+	for _, e := range []struct{ typ, mt, v, status string }{
+		{"phone", "exact", phone, model.StatusBlacklist},
+		{"url", "domain", label + ".com", model.StatusBlacklist},
+		{"phone", "exact", white, model.StatusWhitelist},
+	} {
+		got, err := a.st.CreateEntry(ctx, mustNormalize(t, e.typ, e.mt, e.v),
+			model.EntryInput{Status: e.status, Category: "scam", RiskScore: 70}, model.Actor{Email: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if e.status == model.StatusWhitelist { // giả dòng cũ còn category thật
+			if _, err := a.pool.Exec(ctx, `UPDATE blacklist_entries SET category='malware', risk_score=81 WHERE id=$1`, got.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	a.waitBlacklisted("", "phone", phone, true)
+	a.waitBlacklisted("", "url", label+".com", true)
+
+	if r := viewer.get("/admin/check"); !strings.Contains(r.Body, `value="auto" selected`) {
+		t.Error("auto must be the default")
+	}
+
+	for _, tc := range []struct{ typ, value, want, not string }{
+		{"auto", phone, "Tự nhận diện: <strong>Số điện thoại", "An toàn"},
+		{"auto", phone, "BỊ BLACKLIST", "An toàn"},
+		{"", label + ".com/x", "Tự nhận diện: <strong>URL", "An toàn"},
+		{"auto", label, `data-suggest="` + label + `.com"`, "BỊ BLACKLIST"},
+		{"auto", "a@b.com", "Không nhận ra", "An toàn"},
+		{"auto", white, "WHITELIST", "malware"},
+		{"auto", white, "ngoại lệ, không bị chặn</div>", "risk"},
+		{"phone", phone, "BỊ BLACKLIST", "Tự nhận diện"},
+		{"url", label, "flash err", "Có phải bạn"},
+		{"fax", phone, "unknown type", "Tự nhận diện"},
+	} {
+		r := viewer.do("POST", "/admin/check", url.Values{"type": {tc.typ}, "value": {tc.value}}, htmx)
+		if r.Code != 200 || !strings.Contains(r.Body, tc.want) || strings.Contains(r.Body, tc.not) {
+			t.Errorf("check %q %q: %d %s", tc.typ, tc.value, r.Code, r.Body)
+		}
+	}
+}
+
+func TestAppWhitelistForm(t *testing.T) {
+	a := newApp(t)
+	ed := a.login(a.user(model.RoleEditor))
+	ctx := context.Background()
+	phone := phone9()
+
+	find := func() []model.Entry {
+		t.Helper()
+
+		m, err := a.st.FindMatches(ctx, []normalize.Key{mustNormalize(t, "phone", "exact", phone)})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return m
+	}
+
+	isLocked := func(body string) bool {
+		return strings.Contains(body, `name="category" required disabled`) && strings.Contains(body, `value="0" required disabled`)
+	}
+
+	if r := ed.do("GET", "/admin/entries/new", nil, htmx); isLocked(r.Body) || !strings.Contains(r.Body, "— chọn category —") ||
+		strings.Contains(r.Body, "<option selected>") {
+		t.Errorf("new form must start unlocked without a category: %s", r.Body)
+	}
+
+	form := func(status string, kv ...string) url.Values {
+		f := url.Values{"type": {"phone"}, "match_type": {"exact"}, "value": {phone}, "status": {status}}
+		for i := 0; i < len(kv); i += 2 {
+			f.Set(kv[i], kv[i+1])
+		}
+
+		return f
+	}
+
+	// BLACKLIST thiếu category hoặc none, và status trống với none (store từ chối): hiện lại form, không lưu.
+	for _, f := range []url.Values{form("BLACKLIST", "risk_score", "50"), form("BLACKLIST", "category", "none", "risk_score", "0"),
+		form("", "category", "none", "risk_score", "0")} {
+		if r := ed.do("POST", "/admin/entries", f, htmx); r.Code != 200 || !strings.Contains(r.Body, "flash err") || len(find()) != 0 {
+			t.Errorf("create %v: %d %.300s", f, r.Code, r.Body)
+		}
+	}
+
+	// Trường bị khóa không được gửi lên.
+	if r := ed.do("POST", "/admin/entries", form("WHITELIST"), htmx); r.Code != 204 {
+		t.Fatalf("create whitelist: %d %s", r.Code, r.Body)
+	}
+
+	m := find()
+	if len(m) != 1 || m[0].Status != model.StatusWhitelist || m[0].Category != model.CategoryNone || m[0].RiskScore != 0 {
+		t.Fatalf("whitelist row: %+v", m)
+	}
+
+	path := fmt.Sprintf("/admin/entries/%d", m[0].ID)
+
+	if r := ed.do("GET", path+"/edit", nil, htmx); !isLocked(r.Body) || !strings.Contains(r.Body, `value="none" selected`) {
+		t.Errorf("whitelist edit form must be locked: %s", r.Body)
+	}
+
+	if r := ed.do("PUT", path, form("WHITELIST", "note", "n2"), htmx); r.Code != 204 {
+		t.Errorf("update whitelist: %d %s", r.Code, r.Body)
+	}
+
+	if r := ed.do("PUT", path, form("BLACKLIST", "category", "", "risk_score", "60"), htmx); r.Code != 200 ||
+		!strings.Contains(r.Body, "hãy chọn một category") || !strings.Contains(r.Body, `value="60"`) {
+		t.Errorf("flip without category: %d %s", r.Code, r.Body)
+	}
+
+	// Thiếu risk: hiện lại ô trống, không thành 0.
+	if r := ed.do("PUT", path, form("BLACKLIST", "category", "scam"), htmx); r.Code != 200 ||
+		!strings.Contains(r.Body, `max="100" value="" required`) {
+		t.Errorf("flip without risk: %d %s", r.Code, r.Body)
+	}
+
+	if m := find(); len(m) != 1 || m[0].Status != model.StatusWhitelist {
+		t.Errorf("rejected flips must not change the row: %+v", m)
+	}
+
+	// Bộ lọc danh sách: cặp status/category vô lý thì bỏ category.
+	for q, want := range map[string]string{
+		"status=WHITELIST&category=scam": `<option  disabled>scam`,
+		"status=BLACKLIST&category=none": `value="none"  disabled`,
+		"category=none":                  `value="none" selected`,
+		"status=BLACKLIST&category=scam": `<option selected >scam`,
+	} {
+		if r := ed.get("/admin/entries?" + q); r.Code != 200 || !strings.Contains(r.Body, want) {
+			t.Errorf("list %s: %d, missing %q", q, r.Code, want)
+		}
+	}
+
+	// Dòng WHITELIST cũ còn category thật vẫn được liệt kê, hiện là none.
+	if _, err := a.pool.Exec(ctx, `UPDATE blacklist_entries SET category='malware', risk_score=81 WHERE id=$1`, m[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range []string{"category=none", "status=WHITELIST&category=malware"} {
+		if r := ed.do("GET", "/admin/entries?"+q, nil, htmx); !strings.Contains(r.Body, fmt.Sprintf("<td>%d</td>", m[0].ID)) ||
+			strings.Contains(r.Body, "<td>malware</td>") {
+			t.Errorf("list %s must show the legacy whitelist row as none", q)
+		}
+	}
+
+	if r := ed.do("PUT", path, form("BLACKLIST", "category", "spam", "risk_score", "50"), htmx); r.Code != 204 {
+		t.Errorf("flip with spam/50: %d %s", r.Code, r.Body)
+	}
+}
+
 // ---- import / export -----------------------------------------------------------------------------------------
 
 func TestAppImportAndExport(t *testing.T) {
@@ -634,6 +894,23 @@ func TestAppImportAndExport(t *testing.T) {
 
 	good1, good2 := phone9(), "09"+fmt.Sprintf("%08d", (time.Now().UnixNano()/7)%100_000_000)
 	csv := "value,category,risk_score,note\n" + good1 + ",scam,90,first\n" + good2 + ",spam,50,=cmd|' /C calc'!A0\nnot-a-phone,scam,10,bad\n"
+
+	// Dòng "none" (WHITELIST đã export) phải bị loại, không được thành BLACKLIST.
+	nonePhone := "0907" + fmt.Sprintf("%06d", (time.Now().UnixNano()/11)%1_000_000)
+	csv += nonePhone + ",none,0,exported whitelist\n"
+
+	// Dòng WHITELIST cũ còn mang category thật: export phải ghi none/0.
+	legacyPhone := "0908" + fmt.Sprintf("%06d", (time.Now().UnixNano()/13)%1_000_000)
+
+	legacy, err := a.st.CreateEntry(context.Background(), mustNormalize(t, "phone", "exact", legacyPhone),
+		model.EntryInput{Status: model.StatusWhitelist}, model.Actor{Email: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := a.pool.Exec(context.Background(), `UPDATE blacklist_entries SET category='scam', risk_score=80 WHERE id=$1`, legacy.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	r := adm.upload(csv, "phone")
 	if r.Code != 200 {
@@ -666,6 +943,14 @@ func TestAppImportAndExport(t *testing.T) {
 	a.waitBlacklisted("", "phone", good1, true)
 	a.waitBlacklisted("", "phone", good2, true)
 
+	if !strings.Contains(status.Body, "dòng 5: a BLACKLIST entry needs a real category") {
+		t.Errorf("the none row must be reported as rejected: %s", status.Body)
+	}
+
+	if m, err := a.st.FindMatches(context.Background(), []normalize.Key{mustNormalize(t, "phone", "exact", nonePhone)}); err != nil || len(m) != 0 {
+		t.Errorf("the none row must not create an entry: %+v %v", m, err)
+	}
+
 	if r := adm.get("/admin/import/doesnotexist"); r.Code != 404 {
 		t.Errorf("unknown job: %d", r.Code)
 	}
@@ -675,6 +960,10 @@ func TestAppImportAndExport(t *testing.T) {
 	if exp.Code != 200 || !strings.HasPrefix(exp.Header.Get("Content-Type"), "text/csv") ||
 		!strings.HasPrefix(exp.Body, "type,value,match_type") || !strings.Contains(exp.Body, good1[1:]) {
 		t.Fatalf("export: %d %.200s", exp.Code, exp.Body)
+	}
+
+	if !strings.Contains(exp.Body, legacy.Value+",exact,none,0,") {
+		t.Error("a legacy WHITELIST row must be exported as none/0")
 	}
 
 	if strings.Contains(exp.Body, ",=cmd") {
@@ -1016,5 +1305,365 @@ func TestAppInspector(t *testing.T) {
 
 	if r := adm.do("POST", "/admin/inspector/clear", url.Values{}, nil); r.Code != 200 && r.Code != 204 {
 		t.Errorf("clear: %d", r.Code)
+	}
+}
+
+// TestWhitelistImportRejectsThreatRows: chọn nhầm file mã độc khi nạp WHITELIST thì dòng phải bị loại, không được cho qua.
+func TestWhitelistImportRejectsThreatRows(t *testing.T) {
+	job := &importJob{Status: model.StatusWhitelist}
+
+	it, err := newCSVIterator(strings.NewReader("value,category\nbad.vn,malware\ngood.vn,none\nplain.vn,\n"), "url", "VN", job)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+
+	for row, ok := it.Next(); ok; row, ok = it.Next() {
+		if row.Input.Status != model.StatusWhitelist || row.Input.Category != model.CategoryNone || row.Input.RiskScore != 0 {
+			t.Errorf("%s: %+v", row.Key.Value, row.Input)
+		}
+
+		got = append(got, row.Key.Value)
+	}
+
+	if strings.Join(got, " ") != "good.vn plain.vn" || job.Rejected != 1 {
+		t.Fatalf("accepted %v, rejected %d", got, job.Rejected)
+	}
+}
+
+// ---- phân trang và tìm một phần ---------------------------------------------------------------------------------
+
+func TestNewPager(t *testing.T) {
+	for _, tc := range []struct {
+		page, total int64
+		want        string
+	}{
+		{0, 0, "1/1 0-0 [1]"},
+		{1, 50, "1/1 1-50 [1]"},
+		{2, 51, "2/2 51-51 [1 2]"},
+		{42, 5000, "42/100 2051-2100 [1 0 40 41 42 43 44 0 100]"},
+		{999, 5000, "100/100 4951-5000 [1 0 98 99 100]"},
+	} {
+		p := newPager(tc.page, tc.total, 50)
+		var links []int64
+
+		for _, l := range p.Links {
+			links = append(links, l.Page)
+		}
+
+		if got := fmt.Sprintf("%d/%d %d-%d %v", p.Page, p.Pages, p.From, p.To, links); got != tc.want {
+			t.Errorf("page %d of %d: got %s want %s", tc.page, tc.total, got, tc.want)
+		}
+	}
+}
+
+var (
+	rowIDRe  = regexp.MustCompile(`<tr>\s*<td>(\d+)</td>`)
+	pageOfRe = regexp.MustCompile(`Trang ([\d.]+) / ([\d.]+)<`)
+)
+
+// TestAppPagingAndPartialSearch đi hết danh sách theo cả hai chiều, bằng link kề và bằng số trang, rồi tìm một phần.
+func TestAppPagingAndPartialSearch(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	viewer := a.login(a.user(model.RoleViewer))
+	label := uniq("part")
+	var mine []string
+
+	for i := range 120 {
+		e, err := a.st.CreateEntry(ctx, mustNormalize(t, "url", "domain", fmt.Sprintf("%s-%d.com", label, i)),
+			model.EntryInput{Category: "telemarketing", RiskScore: 70}, model.Actor{Email: "t"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		mine = append(mine, strconv.FormatInt(e.ID, 10))
+	}
+
+	slices.Reverse(mine)
+
+	ids := func(body string) (out []string) {
+		for _, m := range rowIDRe.FindAllStringSubmatch(body, -1) {
+			out = append(out, m[1])
+		}
+
+		return out
+	}
+
+	var want []string
+
+	for f := (store.ListFilter{Category: "telemarketing", Limit: 200}); ; {
+		list, next, err := a.st.ListEntries(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, e := range list {
+			want = append(want, strconv.FormatInt(e.ID, 10))
+		}
+
+		if f.Cursor = next; next == 0 {
+			break
+		}
+	}
+
+	get := func(u string) string {
+		r := viewer.do("GET", u, nil, htmx)
+		if r.Code != 200 {
+			t.Fatalf("%s: %d", u, r.Code)
+		}
+
+		return html.UnescapeString(r.Body)
+	}
+
+	walk := func(start, label string) (pages [][]string) {
+		re := regexp.MustCompile(`<a class="btn" href="([^"]+)"[^>]*>` + label + `</a>`)
+
+		for u := start; ; {
+			body := get(u)
+			pages = append(pages, ids(body))
+			m := re.FindStringSubmatch(body)
+
+			if m == nil || len(pages) > 1000 {
+				return pages
+			}
+
+			u = m[1]
+		}
+	}
+
+	const base = "/admin/entries?category=telemarketing"
+
+	forward := walk(base, "Sau ›")
+	if got := slices.Concat(forward...); !slices.Equal(got, want) {
+		t.Errorf("1 to n: %d rows, want %d", len(got), len(want))
+	}
+
+	back := walk(base+"&page=999999", "‹ Trước")
+	slices.Reverse(back)
+
+	if got := slices.Concat(back...); !slices.Equal(got, want) {
+		t.Errorf("n to 1: %d rows, want %d", len(got), len(want))
+	}
+
+	for i, p := range forward {
+		if got := ids(get(fmt.Sprintf("%s&page=%d", base, i+1))); !slices.Equal(got, p) {
+			t.Errorf("page %d by number differs: %v", i+1, got)
+		}
+	}
+
+	asc := slices.Clone(want)
+	slices.Reverse(asc)
+
+	if got := slices.Concat(walk(base+"&dir=asc&size=100", "Sau ›")...); !slices.Equal(got, asc) {
+		t.Errorf("ascending: %d rows, want %d", len(got), len(asc))
+	}
+
+	// Cursor hỏng hoặc đã hết dòng: đọc theo số trang.
+	if got := ids(get(base + "&page=2&after=1")); !slices.Equal(got, forward[1]) {
+		t.Errorf("stale cursor: %v", got)
+	}
+
+	// Tìm một phần.
+	a.h.Search = search.New(a.st, slog.New(slog.NewTextHandler(io.Discard, nil)), 10_000_000)
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	go func() { defer close(done); a.h.Search.Run(runCtx) }()
+	t.Cleanup(func() { stop(); <-done })
+
+	for i := 0; !a.h.Search.Ready(); i++ {
+		if i > 300 {
+			t.Fatal("search index not ready")
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	find := func(v url.Values) string {
+		r := viewer.do("POST", "/admin/entries/search", v, htmx)
+		if r.Code != 200 {
+			t.Fatalf("search: %d", r.Code)
+		}
+
+		return html.UnescapeString(r.Body)
+	}
+
+	var got []string
+
+	for p := 1; p <= 3; p++ {
+		body := find(url.Values{"q": {strings.ToUpper(label)}, "page": {strconv.Itoa(p)}})
+		got = append(got, ids(body)...)
+
+		if m := pageOfRe.FindStringSubmatch(body); m == nil || m[2] != "3" {
+			t.Errorf("search page %d: pager %v", p, m)
+		}
+
+		if strings.Contains(body, "?q=") || strings.Contains(body, `href="/admin/entries?`) {
+			t.Error("search pager must not use GET links")
+		}
+	}
+
+	if !slices.Equal(got, mine) {
+		t.Errorf("partial search: %d rows, want %d", len(got), len(mine))
+	}
+
+	// Khớp chính xác đứng đầu và không lặp lại; bộ lọc có hiệu lực.
+	if got := ids(find(url.Values{"q": {label + "-1.com"}})); len(got) != 1 || got[0] != mine[118] {
+		t.Errorf("exact: %v", got)
+	}
+
+	if got := ids(find(url.Values{"q": {label}, "status": {"WHITELIST"}})); len(got) != 0 {
+		t.Errorf("status filter: %v", got)
+	}
+
+	// Domain đổi font: xếp cuối, có nhãn và dạng Unicode.
+	fake, err := a.st.CreateEntry(ctx, mustNormalize(t, "url", "domain", strings.Replace(label, "a", "а", 1)+"-1.com"), // а Cyrillic
+		model.EntryInput{Category: "phishing"}, model.Actor{Email: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; ; i++ {
+		body := find(url.Values{"q": {label + "-1.com"}})
+		if got := ids(body); len(got) == 2 && got[0] == mine[118] && got[1] == strconv.FormatInt(fake.ID, 10) &&
+			strings.Count(body, ">nhìn giống</span>") == 1 && strings.Contains(body, strings.Replace(label, "a", "а", 1)+"-1.com</bdi>") {
+			break
+		}
+
+		if i > 100 {
+			t.Fatalf("lookalike row missing: %v", ids(body))
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Dòng mới và dòng bị xóa được cập nhật.
+	e, err := a.st.CreateEntry(ctx, mustNormalize(t, "url", "domain", label+"-new.com"),
+		model.EntryInput{Category: "scam"}, model.Actor{Email: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newID := strconv.FormatInt(e.ID, 10)
+
+	wait := func(want bool) {
+		t.Helper()
+
+		for range 100 {
+			if slices.Contains(ids(find(url.Values{"q": {label + "-new"}})), newID) == want {
+				return
+			}
+
+			time.Sleep(100 * time.Millisecond)
+		}
+
+		t.Errorf("index did not follow the change (want present=%v)", want)
+	}
+
+	wait(true)
+
+	if err := a.st.DeleteEntry(ctx, e.ID, model.Actor{Email: "t"}); err != nil {
+		t.Fatal(err)
+	}
+
+	wait(false)
+}
+
+// Không chạy song song: bảng quyền dùng chung cho cả database, nên trả về mặc định khi xong.
+func TestAppPermissions(t *testing.T) {
+	a := newApp(t)
+	t.Cleanup(func() {
+		_ = a.st.SetRolePermissions(context.Background(), nil, model.Actor{Email: "test"})
+	})
+
+	adm := a.login(a.user(model.RoleAdmin))
+	ed := a.login(a.user(model.RoleEditor))
+	vw := a.login(a.user(model.RoleViewer))
+
+	save := func(perms ...string) {
+		t.Helper()
+
+		if r := adm.do("POST", "/admin/permissions", url.Values{"perm": perms}, nil); r.Code != 303 {
+			t.Fatalf("save: %d %s", r.Code, r.Body)
+		}
+	}
+
+	want := func(s *session, method, path string, code int) reply {
+		t.Helper()
+
+		r := s.do(method, path, nil, nil)
+		if r.Code != code {
+			t.Errorf("%s %s = %d, want %d", method, path, r.Code, code)
+		}
+
+		return r
+	}
+
+	// chỉ admin vào được trang phân quyền, kể cả ghi trực tiếp
+	want(adm, "GET", "/admin/permissions", 200)
+	want(ed, "GET", "/admin/permissions", 403)
+	want(ed, "POST", "/admin/permissions", 403)
+
+	// entries.delete không kèm entries.view bị tắt theo; quyền lạ và vai trò admin gửi lên bị bỏ qua
+	save("editor:entries.view", "editor:export", "viewer:audit", "viewer:entries.delete", "viewer:users", "admin:check")
+
+	body := want(ed, "GET", "/admin/entries", 200).Body
+	for _, hidden := range []string{"/admin/check", "/admin/audit", `href="/admin/ai"`, "/admin/entries/new", "hx-delete"} {
+		if strings.Contains(body, hidden) {
+			t.Errorf("editor page still shows %s", hidden)
+		}
+	}
+
+	if r := want(ed, "GET", "/admin/import", 200); strings.Contains(r.Body, "Import CSV") || !strings.Contains(r.Body, "Export CSV") {
+		t.Error("export only: the import form must be hidden")
+	}
+
+	want(ed, "GET", "/admin/export?type=phone", 200)
+
+	for _, p := range []string{"/admin/check", "/admin/audit", "/admin/ai", "/admin/entries/new", "/admin/apikeys", "/admin/users"} {
+		want(ed, "GET", p, 403)
+	}
+
+	for _, p := range []string{"/admin/entries", "/admin/import", "/admin/check", "/admin/ai/1/ack", "/admin/ai/1/remove"} {
+		want(ed, "POST", p, 403)
+	}
+
+	want(ed, "PUT", "/admin/entries/1", 403)
+	want(ed, "DELETE", "/admin/entries/1", 403)
+
+	// viewer mất trang Blacklist: trang đích chuyển sang màn hình còn được xem
+	if r := want(vw, "GET", "/admin/entries", 303); r.Header.Get("Location") != "/admin/audit" {
+		t.Errorf("landing = %q", r.Header.Get("Location"))
+	}
+
+	want(vw, "GET", "/admin/audit", 200)
+	want(vw, "POST", "/admin/entries/search", 403)
+	want(vw, "DELETE", "/admin/entries/1", 403)
+	want(vw, "GET", "/admin/users", 403)
+	want(adm, "GET", "/admin/check", 200) // admin không bao giờ bị giới hạn
+
+	// không còn màn hình nào: vẫn có trang để đăng xuất, không lặp chuyển hướng
+	save()
+
+	if r := want(vw, "GET", "/admin/entries", 403); !strings.Contains(r.Body, "/admin/logout") {
+		t.Error("denied page must keep the logout button")
+	}
+
+	// mở API keys cho editor rồi về mặc định
+	save("editor:apikeys")
+	want(ed, "GET", "/admin/apikeys", 200)
+
+	if r := adm.do("POST", "/admin/permissions", url.Values{"reset": {"1"}}, nil); r.Code != 303 {
+		t.Fatalf("reset: %d", r.Code)
+	}
+
+	want(ed, "GET", "/admin/apikeys", 403)
+	want(ed, "GET", "/admin/audit", 200)
+	want(vw, "GET", "/admin/check", 200)
+
+	if r := want(adm, "GET", "/admin/audit", 200); !strings.Contains(r.Body, "permissions.update") {
+		t.Error("the change must be audited")
 	}
 }

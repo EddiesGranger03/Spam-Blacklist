@@ -70,6 +70,19 @@ func TestEntryInputValidateStatus(t *testing.T) {
 		}
 	}
 
+	// "none": chỉ bị từ chối khi status là BLACKLIST; WHITELIST luôn được ép về none/0.
+	for st, wantErr := range map[string]bool{"": false, StatusWhitelist: false, StatusBlacklist: true} {
+		in := EntryInput{Status: st, Category: CategoryNone}
+		if err := in.Validate(); errors.Is(err, normalize.ErrInvalid) != wantErr || (err == nil && in.Category != CategoryNone) {
+			t.Errorf("none with status %q: %v %+v", st, err, in)
+		}
+	}
+
+	wl := EntryInput{Status: StatusWhitelist, Category: "spam", RiskScore: 50}
+	if err := wl.Validate(); err != nil || wl.Category != CategoryNone || wl.RiskScore != 0 {
+		t.Errorf("WHITELIST must become none/0: %v %+v", err, wl)
+	}
+
 	in := EntryInput{Status: "whitelist", RiskScore: 1}
 	if err := in.Validate(); !errors.Is(err, normalize.ErrInvalid) {
 		t.Errorf("lowercase/unknown status must be rejected, got %v", err)

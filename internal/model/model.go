@@ -10,6 +10,10 @@ import (
 
 var Categories = []string{"spam", "scam", "phishing", "malware", "telemarketing", "other"}
 
+// CategoryNone là category của entry WHITELIST (không mang nhãn mối đe dọa). Cố ý không nằm trong Categories, vì danh sách
+// đó là các lựa chọn cho entry BLACKLIST.
+const CategoryNone = "none"
+
 // Entry status. A WHITELIST entry is an explicit exception that wins over BLACKLIST rules.
 const (
 	StatusBlacklist = "BLACKLIST"
@@ -49,16 +53,27 @@ type EntryInput struct {
 }
 
 // Validate kiểm tra dữ liệu nhập của một entry (loại, kiểu khớp, rủi ro, danh mục, ...).
+//
+// WHITELIST: category/risk được ép về none/0. Status rỗng cho phép "none" vì khi update nó nghĩa là "giữ status hiện tại",
+// chỉ store mới biết status cuối cùng và quyết định (xem store.applyStatusRule).
 func (in *EntryInput) Validate() error {
 	if in.Status != "" && in.Status != StatusBlacklist && in.Status != StatusWhitelist {
 		return fmt.Errorf("%w: status must be BLACKLIST or WHITELIST", normalize.ErrInvalid)
+	}
+
+	if in.Status == StatusWhitelist {
+		in.Category, in.RiskScore = CategoryNone, 0
 	}
 
 	if in.Category == "" {
 		in.Category = "spam"
 	}
 
-	if !slices.Contains(Categories, in.Category) {
+	if in.Category == CategoryNone {
+		if in.Status == StatusBlacklist {
+			return fmt.Errorf("%w: a BLACKLIST entry needs a real category, not %q", normalize.ErrInvalid, CategoryNone)
+		}
+	} else if !slices.Contains(Categories, in.Category) {
 		return fmt.Errorf("%w: unknown category %q", normalize.ErrInvalid, in.Category)
 	}
 
@@ -107,6 +122,64 @@ func (r Role) AtLeast(min Role) bool { return r.Level() >= min.Level() && r.Leve
 // ValidRole cho biết vai trò có hợp lệ (có mức quyền lớn hơn 0) hay không.
 func ValidRole(r Role) bool { return r.Level() > 0 }
 
+// Các quyền bật/tắt được theo vai trò trên trang Phân quyền.
+const (
+	PermEntriesView   = "entries.view"
+	PermEntriesEdit   = "entries.edit"
+	PermEntriesDelete = "entries.delete"
+	PermCheck         = "check"
+	PermImport        = "import"
+	PermExport        = "export"
+	PermAudit         = "audit"
+	PermAIView        = "ai.view"
+	PermAIHandle      = "ai.handle"
+	PermAPIKeys       = "apikeys"
+)
+
+// Permission mô tả một quyền. Default là vai trò thấp nhất có sẵn quyền khi chưa ai chỉnh; Needs là quyền phải có kèm.
+type Permission struct {
+	ID, Screen, Label string
+	Default           Role
+	Needs             string
+}
+
+// Permissions theo thứ tự hiển thị; quyền được Needs đứng trước quyền cần nó.
+var Permissions = []Permission{
+	{ID: PermEntriesView, Screen: "Blacklist", Label: "Xem và tìm danh sách", Default: RoleViewer},
+	{ID: PermEntriesEdit, Screen: "Blacklist", Label: "Thêm, sửa", Default: RoleEditor, Needs: PermEntriesView},
+	{ID: PermEntriesDelete, Screen: "Blacklist", Label: "Xóa", Default: RoleEditor, Needs: PermEntriesView},
+	{ID: PermCheck, Screen: "Check thử", Label: "Dùng Check thử", Default: RoleViewer},
+	{ID: PermImport, Screen: "Import/Export", Label: "Import CSV (thêm và cập nhật hàng loạt)", Default: RoleEditor},
+	{ID: PermExport, Screen: "Import/Export", Label: "Export CSV (tải toàn bộ dữ liệu)", Default: RoleEditor},
+	{ID: PermAudit, Screen: "Audit log", Label: "Xem audit log", Default: RoleEditor},
+	{ID: PermAIView, Screen: "AI", Label: "Xem thông báo AI", Default: RoleEditor},
+	{ID: PermAIHandle, Screen: "AI", Label: "Xử lý thông báo (xác nhận, gỡ entry, chuyển WHITELIST)", Default: RoleEditor, Needs: PermAIView},
+	{ID: PermAPIKeys, Screen: "API keys", Label: "Xem, tạo, thu hồi API key", Default: RoleAdmin},
+}
+
+// Allowed cho biết vai trò r có quyền id không. overrides là các quyền admin đã chỉnh cho vai trò đó; quyền không có trong
+// overrides dùng mặc định. Admin luôn có mọi quyền, quyền lạ thì không ai khác có.
+func (r Role) Allowed(id string, overrides map[string]bool) bool {
+	if r == RoleAdmin {
+		return true
+	}
+
+	for _, p := range Permissions {
+		if p.ID != id {
+			continue
+		}
+
+		ok, set := overrides[id]
+		if !set {
+			ok = r.AtLeast(p.Default)
+		}
+
+		return ok && ValidRole(r) && (p.Needs == "" || r.Allowed(p.Needs, overrides))
+	}
+
+	return false
+}
+
 type Actor struct {
 	ID    int64
 	Email string
@@ -127,6 +200,7 @@ type Session struct {
 	AdminID    int64
 	Email      string
 	Role       Role
+	Perms      map[string]bool // quyền admin đã chỉnh cho Role (role_permissions)
 	Disabled   bool
 	CSRFToken  string
 	CreatedAt  time.Time
@@ -215,4 +289,11 @@ type Change struct {
 	// một transaction commit sau có thể vẫn tạo ra dòng đứng trước dòng này. Hash vẫn an toàn để thêm vào Bloom filter ngay.
 	// Giá trị zero (false) nghĩa là "an toàn".
 	Pending bool
+}
+
+// SearchRow is one entry as the in-memory search index (internal/search) reads it. Value is decrypted: keep it in RAM only.
+type SearchRow struct {
+	ID, Hash               int64
+	Type, Status, Category string
+	Value                  string
 }

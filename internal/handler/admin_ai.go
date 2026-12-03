@@ -145,8 +145,8 @@ func (h *Handler) aiRemove(w http.ResponseWriter, r *http.Request) {
 	h.finishAI(w, r, n.ID, store.AIResolutionRemoved, "ai_removed")
 }
 
-// aiWhitelist chuyển entry liên quan sang WHITELIST (store.UpdateEntry, giữ nguyên các trường khác). Từ đó entry là của
-// admin: AI không sửa được nữa.
+// aiWhitelist chuyển entry liên quan sang WHITELIST (store.UpdateEntry). Category/risk về none/0 theo luật chung của
+// store cho WHITELIST, các trường khác giữ nguyên. Từ đó entry là của admin: AI không sửa được nữa.
 func (h *Handler) aiWhitelist(w http.ResponseWriter, r *http.Request) {
 	n, ok := h.aiNotificationFrom(w, r)
 	if !ok {
@@ -171,8 +171,7 @@ func (h *Handler) aiWhitelist(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if e.Status != model.StatusWhitelist {
-		in := model.EntryInput{Status: model.StatusWhitelist, Category: e.Category, RiskScore: e.RiskScore, Source: e.Source,
-			Note: e.Note, ExpiresAt: e.ExpiresAt}
+		in := model.EntryInput{Status: model.StatusWhitelist, Category: model.CategoryNone, Source: e.Source, Note: e.Note, ExpiresAt: e.ExpiresAt}
 		if _, err := h.Store.UpdateEntry(ctx, e.ID, in, h.actorFrom(r)); err != nil {
 			h.serverError(w, r, err)
 			return

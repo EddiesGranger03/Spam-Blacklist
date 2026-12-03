@@ -27,6 +27,7 @@ import (
 	"vsf/internal/metrics"
 	"vsf/internal/model"
 	"vsf/internal/seal"
+	"vsf/internal/search"
 	"vsf/internal/snapshot"
 	"vsf/internal/store"
 	"vsf/internal/urlreview"
@@ -269,6 +270,10 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 		h.RequestLog = kafka.recorder
 	}
 
+	if cfg.SearchIndexMaxRows > 0 {
+		h.Search = search.New(st, log, cfg.SearchIndexMaxRows)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           h.Router(),
@@ -315,6 +320,10 @@ func serve(ctx context.Context, stop context.CancelFunc, log *slog.Logger) error
 				"interval", cfg.PollInterval.String())
 		}
 		go supervise(ctx, log, "filter-snapshot", loopRestartDelay, syncer.Run)
+
+		if h.Search != nil {
+			go supervise(ctx, log, "search-index", loopRestartDelay, h.Search.Run)
+		}
 
 		if review != nil {
 			go supervise(ctx, log, "url-review", loopRestartDelay, review.Run)

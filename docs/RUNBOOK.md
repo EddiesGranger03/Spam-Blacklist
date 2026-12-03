@@ -218,6 +218,11 @@ danh sách domain được bảo vệ. Không truy cập DB/Redis, không cache,
   hoặc thêm nó vào `LOOKALIKE_PROTECTED_FILE` nếu đó là domain của chính tổ chức được bảo vệ.
 - **Cập nhật dữ liệu Unicode**: tải `https://www.unicode.org/Public/security/latest/confusables.txt` đè lên
   `internal/lookalike/data/confusables.txt`, sửa dòng phiên bản trong `internal/lookalike/confusables.go`, chạy test.
+- **Bổ sung ngoài file Unicode** (`extraConfusables` và `addOneForI`): `м т ь к κ` giống `m t b k`; `1` thay `i` trong tên thương hiệu
+  (tối đa 5 chữ `i` mỗi tên), chỉ nhận khi host thật có số `1`. Đều tính lúc khởi động, đường check không thêm lần tra map nào.
+  Đo 2026-12-03 trên 1 triệu domain giả tổng hợp: nêu đúng thương hiệu 26,2% → 85,3%, không có tín hiệu 365 → 0; phần còn lại
+  (14,7%, chứa `σ`) chỉ có `mixed_script`. Tranco top 1M: 0 → 3 domain bị gắn cờ (`1cloud.ru`, `1cloud.fm` giống `icloud.com`;
+  `byb1t.site` giống `bybit.com`). Số 0/1.000.000 bên dưới là trước bổ sung này.
 - **Metric**: `vsf_check_lookalike_total{reason}` (`confusable`, `combo`, `subdomain`, `mixed_script`). Không page; theo dõi
   xu hướng. Tăng đột biến `confusable`/`combo` thường là một chiến dịch phishing mới: tra log truy cập của client gọi API để
   lấy domain rồi cân nhắc thêm entry BLACKLIST.
@@ -244,7 +249,7 @@ Hợp đồng API cho team AI: README mục "API cho service AI". Luồng: AI g�
   check), đặt "Cỡ batch tối đa" = cỡ lô của AI (vd 1000), RPS/quota phù hợp. Key cũ vẫn là `check`, không đổi gì.
   Đổi quyền key đang dùng: ô "Quyền" + "Lưu quyền" trên dòng của key (audit `apikey.scopes`; server khác thấy sau ≤ 30 s).
   **Cắt quyền ghi khẩn cấp**: bỏ tích `ai_write` (hoặc Thu hồi key) — check của khách khác không bị ảnh hưởng.
-- **Trang AI** (editor trở lên; số chưa xử lý hiện trên menu, tối đa "999+"): mỗi dòng là một (khóa, loại thông báo);
+- **Trang AI** (mặc định editor trở lên, chỉnh ở trang Phân quyền; số chưa xử lý hiện trên menu, tối đa "999+"): mỗi dòng là một (khóa, loại thông báo);
   AI gửi lại cùng đề xuất chỉ tăng `×N lần`. Nút: **Xác nhận** (giữ nguyên entry), **Gỡ** (`DeleteEntry`; AI không thêm
   lại khóa này), **Chuyển WHITELIST** (`UpdateEntry` status WHITELIST; từ đó entry là của admin). Mọi thao tác có audit
   `ai.ack` / `ai.removed` / `ai.whitelisted` (kèm `entry.delete` / `entry.update` của store). Gỡ/whitelist một entry đóng
@@ -393,3 +398,25 @@ Số đo: docs/data/bloom-url.txt. Vì sao: dương giả tính theo **khóa**, 
 - Từ bản này, snapshot có định dạng mà code không biết được **bỏ qua** (không đánh dấu hỏng) nếu checksum còn đúng, nên các lần đổi định dạng sau an toàn hơn.
 - Lớp delta (thay đổi sau snapshot) dùng 16 bit, 11 hàm băm ở cả hai chế độ (2 MB ở sức chứa tối thiểu, trước là 1,25 MB); không cần cờ vì không lưu vào snapshot.
 
+---
+
+## 18. Index tìm kiếm trang Blacklist (`SEARCH_INDEX_MAX_ROWS`)
+
+Mỗi server giải mã giá trị vào RAM để tìm một phần (`vinfast`, `0901`) và tìm domain nhìn giống (`facebook` ra `fаcebооk.com`). `/v1/check` không dùng index.
+
+- **Số đo (4 triệu dòng, máy dev):** dựng 8–14 giây sau khi khởi động; server từ khoảng 106 MB lên 430–600 MB RAM; mỗi lần tìm thường 20–150 ms, chuỗi rất ngắn như `a` khoảng 150–220 ms. Lúc dựng lại, RAM tạm giữ cả bản cũ và bản mới.
+- **Trạng thái:** log `search index ready` (kèm `rows`, `took`). Trước dòng này trang Blacklist chỉ khớp chính xác và có ghi chú trên màn hình. `search index sync failed; retrying`: lỗi DB, bản đang có vẫn phục vụ.
+- **Độ trễ:** thay đổi lẻ hiện sau khoảng 2 giây. Import quá 100.000 dòng: index chờ import xong (hoặc tối đa khoảng 5 phút) rồi dựng lại một lần.
+- **Tắt hoặc giới hạn:** `SEARCH_INDEX_MAX_ROWS=0` tắt hẳn. Bảng lớn hơn giới hạn lúc dựng: log `search index disabled`, muốn bật lại phải tăng giới hạn và khởi động lại.
+- **Bảo mật:** giá trị dạng rõ nằm trong RAM của tiến trình. Coi core dump, heap profile và swap của server là dữ liệu nhạy cảm.
+- **Nhóm "nhìn giống":** chỉ xét host có punycode hoặc có chữ số 0/1, nên có thể ra vài domain vô hại. Đo trên 1 triệu domain giả tổng hợp: tìm theo tên thương hiệu ra 85,3%. Toàn bộ phần sót dùng `ϲ` (U+03F2): chuẩn hóa IDN đổi nó thành `σ`, không còn giống `c`.
+
+---
+
+## 19. Phân quyền theo vai trò (`/admin/permissions`)
+
+- **Dùng:** admin tick hoặc bỏ tick từng quyền cho viewer/editor rồi Lưu. Bỏ quyền thì menu, nút ẩn đi và server trả 403. Có hiệu lực ngay trên mọi server.
+- **Lưu ở đâu:** bảng `role_permissions` (migration 013, tự chạy khi khởi động). Bảng rỗng = mặc định. Mỗi lần lưu có audit `permissions.update`.
+- **Cố định:** admin luôn có mọi quyền; Người dùng, Phân quyền, Live Inspector và kiểm tra chuỗi audit chỉ dành cho admin.
+- **Về mặc định:** nút "Về mặc định" trên trang, hoặc `DELETE FROM role_permissions;`.
+- **Rolling deploy:** server bản cũ không biết bảng này và vẫn dùng quyền mặc định. Chỉ siết quyền sau khi mọi server đã lên bản mới.

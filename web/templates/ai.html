@@ -30,11 +30,11 @@ AI không bao giờ sửa entry do admin tạo/sửa, không lật entry WHITELI
       <td>{{.Verdict}} <span class="muted small">({{printf "%.2f" .Confidence}})</span>
         <br><span class="muted small">{{.KeyName}}{{with .Model}} · {{.}}{{end}}{{with .ExternalID}} · #{{shorten . 24}}{{end}}</span></td>
       <td class="small">{{shorten .Reason 200}}</td>
-      <td>{{with .EntryID}}<a href="/admin/entries/{{deref .}}/edit">#{{deref .}}</a>{{end}}
+      <td>{{with .EntryID}}{{if $.Can "entries.edit"}}<a href="/admin/entries/{{deref .}}/edit">#{{deref .}}</a>{{else}}#{{deref .}}{{end}}{{end}}
         {{if .EntryID}}{{if .EntryStatus}}<br><span class="tag{{if eq .EntryStatus "WHITELIST"}} ok{{end}}">{{.EntryStatus}}</span>{{else}}<br><span class="muted small">đã gỡ</span>{{end}}{{end}}</td>
       <td class="small">{{if .AcknowledgedAt}}{{with .Resolution}}{{.}}{{end}} · {{with .AcknowledgedBy}}{{.}}{{end}}<br>{{fmtTimePtr .AcknowledgedAt}}{{else}}<span class="tag warn">chưa xử lý</span>{{end}}</td>
       <td>
-        {{if not .AcknowledgedAt}}
+        {{if and (not .AcknowledgedAt) ($.Can "ai.handle")}}
         <form method="post" action="/admin/ai/{{.ID}}/ack" class="inline">
           <input type="hidden" name="csrf_token" value="{{$.CSRF}}">
           <button type="submit" class="primary">Xác nhận</button>

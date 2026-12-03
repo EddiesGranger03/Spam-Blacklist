@@ -146,6 +146,9 @@ func TestRedactBody(t *testing.T) {
 	if got := RedactBody("/admin/login", "email=a@b.c&password=hunter2"); strings.Contains(got, "hunter2") {
 		t.Errorf("login body leaked: %q", got)
 	}
+	if got := RedactBody("/admin/entries/search", "type=url&q=ab&csrf_token=abc123"); strings.Contains(got, "ab") {
+		t.Errorf("search body leaked: %q", got)
+	}
 	got := RedactBody("/admin/users", "email=a@b.c&password=hunter2&csrf_token=abc123&role=admin")
 	for _, leak := range []string{"hunter2", "abc123"} {
 		if strings.Contains(got, leak) {

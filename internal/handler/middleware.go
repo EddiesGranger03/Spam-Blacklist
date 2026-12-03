@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"vsf/internal/auth"
 	"vsf/internal/inspector"
+	"vsf/internal/lookalike"
 	"vsf/internal/metrics"
 	"vsf/internal/model"
 	"vsf/internal/store"
@@ -229,6 +231,44 @@ func requireRole(min model.Role) func(http.Handler) http.Handler {
 	}
 }
 
+// screens là các màn hình trên menu theo thứ tự, dùng để chọn trang thay thế khi không được xem trang Blacklist.
+var screens = []struct{ perm, path string }{
+	{model.PermEntriesView, "/admin/entries"}, {model.PermCheck, "/admin/check"}, {model.PermImport, "/admin/import"},
+	{model.PermExport, "/admin/import"}, {model.PermAudit, "/admin/audit"}, {model.PermAIView, "/admin/ai"},
+	{model.PermAPIKeys, "/admin/apikeys"},
+}
+
+// requirePerm trả về middleware yêu cầu có ít nhất một trong các quyền ids (đọc cùng phiên nên đổi quyền có hiệu lực ngay).
+func (h *Handler) requirePerm(ids ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s := sessionFrom(r)
+			if s != nil && slices.ContainsFunc(ids, func(id string) bool { return s.Role.Allowed(id, s.Perms) }) {
+				next.ServeHTTP(w, r)
+				return
+			}
+
+			if s == nil || r.Method != http.MethodGet || isHTMX(r) {
+				http.Error(w, "Bạn không có quyền thực hiện thao tác này.", http.StatusForbidden)
+				return
+			}
+
+			// /admin/entries là trang đích sau đăng nhập: người không được xem nó thì sang màn hình đầu tiên được phép.
+			if r.URL.Path == "/admin/entries" {
+				for _, sc := range screens {
+					if s.Role.Allowed(sc.perm, s.Perms) {
+						http.Redirect(w, r, sc.path, http.StatusSeeOther)
+						return
+					}
+				}
+			}
+
+			// Trang đầy đủ (còn menu và nút đăng xuất) thay cho một dòng chữ trống.
+			h.render(w, http.StatusForbidden, "denied", "layout", h.newPage(r, "Không có quyền", "", nil))
+		})
+	}
+}
+
 // sameOrigin kiểm tra Origin của request có cùng nguồn với server hay không (chống CSRF).
 func sameOrigin(r *http.Request) bool {
 	if o := r.Header.Get("Origin"); o != "" {
@@ -279,6 +319,16 @@ func (h *Handler) clearCookie(w http.ResponseWriter) {
 }
 
 var templateFuncs = template.FuncMap{
+	"unicodeURL": lookalike.Unicode,
+	"pageSizes":  func() []int { return pageSizes },
+	"thousands": func(n int64) string { // 3996068 -> 3.996.068
+		s := strconv.FormatInt(n, 10)
+		for i := len(s) - 3; i > 0; i -= 3 {
+			s = s[:i] + "." + s[i:]
+		}
+
+		return s
+	},
 	"fmtTime": func(t time.Time) string { return t.Local().Format("2006-01-02 15:04") },
 	"fmtTimePtr": func(t *time.Time) string {
 		if t == nil {

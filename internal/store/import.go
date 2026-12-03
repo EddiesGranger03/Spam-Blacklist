@@ -27,6 +27,7 @@ type RowIterator interface {
 type ImportResult struct {
 	Inserted int64
 	Updated  int64
+	Skipped  int64 // nạp WHITELIST: giá trị đang là BLACKLIST nên giữ nguyên
 	Rows     int64
 	Batches  int
 }
@@ -35,6 +36,8 @@ type ImportResult struct {
 type ImportOptions struct {
 	BatchRows  int // rows per transaction; 0 = defaultImportBatchRows
 	BatchBytes int // approximate sealed bytes per transaction; 0 = defaultImportBatchBytes
+
+	Status string // status của dòng mới: "" = BLACKLIST. WHITELIST không bao giờ lật một dòng đang là BLACKLIST.
 
 	// Progress, nếu được đặt, được gọi sau mỗi lô đã commit với tổng số đang chạy. Lúc hàm này chạy không có transaction nào đang mở.
 	Progress func(ImportResult)
@@ -77,6 +80,15 @@ func (s *Store) ImportWith(ctx context.Context, it RowIterator, actor model.Acto
 		return res, errNoSealer
 	}
 
+	status := opts.Status
+	if status == "" {
+		status = model.StatusBlacklist
+	}
+
+	if status != model.StatusBlacklist && status != model.StatusWhitelist {
+		return res, fmt.Errorf("%w: status must be BLACKLIST or WHITELIST", normalize.ErrInvalid)
+	}
+
 	maxRows, maxBytes := opts.BatchRows, opts.BatchBytes
 	if maxRows <= 0 {
 		maxRows = defaultImportBatchRows
@@ -86,7 +98,7 @@ func (s *Store) ImportWith(ctx context.Context, it RowIterator, actor model.Acto
 		maxBytes = defaultImportBatchBytes
 	}
 
-	if err := s.WriteAudit(ctx, actor, "entry.import.start", map[string]any{"at": time.Now().UTC()}); err != nil {
+	if err := s.WriteAudit(ctx, actor, "entry.import.start", map[string]any{"entry_status": status, "at": time.Now().UTC()}); err != nil {
 		return res, fmt.Errorf("audit start: %w", err)
 	}
 
@@ -96,7 +108,7 @@ func (s *Store) ImportWith(ctx context.Context, it RowIterator, actor model.Acto
 		defer cancel()
 
 		detail := map[string]any{"status": "done", "inserted": res.Inserted, "updated": res.Updated,
-			"rows": res.Rows, "batches": res.Batches, "at": time.Now().UTC()}
+			"skipped": res.Skipped, "entry_status": status, "rows": res.Rows, "batches": res.Batches, "at": time.Now().UTC()}
 		if err != nil {
 			detail["status"], detail["error"] = "failed", truncate(err.Error(), 200)
 		}
@@ -109,19 +121,20 @@ func (s *Store) ImportWith(ctx context.Context, it RowIterator, actor model.Acto
 	var ord int64
 
 	for {
-		batch, eof, rerr := s.readImportBatch(it, &ord, maxRows, maxBytes)
+		batch, eof, rerr := s.readImportBatch(it, status, &ord, maxRows, maxBytes)
 		if rerr != nil {
 			return res, rerr
 		}
 
 		if len(batch) > 0 {
-			br, berr := s.importBatch(ctx, batch, actor)
+			br, berr := s.importBatch(ctx, batch, status, actor)
 			if berr != nil {
 				return res, fmt.Errorf("batch %d failed after %d rows were committed: %w", res.Batches+1, res.Rows, berr)
 			}
 
 			res.Inserted += br.Inserted
 			res.Updated += br.Updated
+			res.Skipped += br.Skipped
 			res.Rows += int64(len(batch))
 			res.Batches++
 
@@ -138,7 +151,7 @@ func (s *Store) ImportWith(ctx context.Context, it RowIterator, actor model.Acto
 
 // readImportBatch lấy dòng từ iterator và mã hóa chúng, KHÔNG chạm tới database, cho tới khi lô đầy hoặc hết đầu vào.
 // Nếu iterator báo lỗi thì lô đang dở bị bỏ.
-func (s *Store) readImportBatch(it RowIterator, ord *int64, maxRows, maxBytes int) (rows [][]any, eof bool, err error) {
+func (s *Store) readImportBatch(it RowIterator, status string, ord *int64, maxRows, maxBytes int) (rows [][]any, eof bool, err error) {
 	size := 0
 
 	for len(rows) < maxRows && size < maxBytes {
@@ -166,10 +179,17 @@ func (s *Store) readImportBatch(it RowIterator, ord *int64, maxRows, maxBytes in
 			return nil, false, err
 		}
 
+		// Dòng BLACKLIST phải có category thật, dòng WHITELIST luôn là none/0. Iterator CSV đã loại các dòng sai;
+		// đây là chốt chặn cuối cho caller khác.
+		category, score, err := applyStatusRule(status, r.Input.Category, score)
+		if err != nil {
+			return nil, false, err
+		}
+
 		*ord++
 		rows = append(rows, []any{*ord, string(r.Key.Type), string(r.Key.MatchType), r.Key.Hash, r.Key.Blind,
 			valueEnc, noteEnc, sourceEnc, s.sealer.Version(),
-			r.Input.Category, score, r.Input.ExpiresAt})
+			category, score, r.Input.ExpiresAt})
 
 		size += len(valueEnc) + len(noteEnc) + len(sourceEnc) + len(r.Key.Blind) + 128
 	}
@@ -178,7 +198,7 @@ func (s *Store) readImportBatch(it RowIterator, ord *int64, maxRows, maxBytes in
 }
 
 // importBatch ghi một lô đã chuẩn bị trong một transaction ngắn.
-func (s *Store) importBatch(ctx context.Context, rows [][]any, actor model.Actor) (ImportResult, error) {
+func (s *Store) importBatch(ctx context.Context, rows [][]any, status string, actor model.Actor) (ImportResult, error) {
 	var res ImportResult
 
 	tx, err := s.write.Begin(ctx)
@@ -200,40 +220,55 @@ func (s *Store) importBatch(ctx context.Context, rows [][]any, actor model.Actor
 		return res, err
 	}
 
-	var distinct, existing int64
+	var distinct, existing, skipped int64
 	err = tx.QueryRow(ctx, `WITH d AS (
 			SELECT DISTINCT value_hash, type, match_type, value_blind FROM import_stage)
 		SELECT (SELECT count(*) FROM d),
 		       (SELECT count(*) FROM d JOIN blacklist_entries e
-		          USING (value_hash, type, match_type, value_blind))`).Scan(&distinct, &existing)
+		          USING (value_hash, type, match_type, value_blind)),
+		       (SELECT count(*) FROM d JOIN blacklist_entries e
+		          USING (value_hash, type, match_type, value_blind)
+		        WHERE $1::text = 'WHITELIST' AND e.status = 'BLACKLIST')`, status).Scan(&distinct, &existing, &skipped)
 	if err != nil {
 		return res, err
 	}
 
-	res.Inserted, res.Updated = distinct-existing, existing
+	res.Inserted, res.Updated, res.Skipped = distinct-existing, existing-skipped, skipped
 
-	if _, err := tx.Exec(ctx, `INSERT INTO blacklist_entries
+	// Upsert không đổi status của dòng đã có. Nạp WHITELIST thì bỏ qua hẳn dòng đang là BLACKLIST; dòng đang là WHITELIST thì giữ none/0 (cùng luật với applyStatusRule), các trường khác vẫn cập nhật.
+	if _, err := tx.Exec(ctx, `INSERT INTO blacklist_entries AS e
 			(type, match_type, value_hash, value_blind, value_enc, note_enc, source_enc, key_version,
-			 category, risk_score, expires_at, created_by)
+			 category, risk_score, expires_at, created_by, status)
 		SELECT DISTINCT ON (value_hash, type, match_type, value_blind)
 			type, match_type, value_hash, value_blind, value_enc, note_enc, source_enc, key_version,
-			category, risk_score, expires_at, $1::text
+			category, risk_score, expires_at, $1::text, $3::text
 		FROM import_stage
 		ORDER BY value_hash, type, match_type, value_blind, ord DESC
 		ON CONFLICT (value_hash, type, match_type, value_blind) DO UPDATE SET
-			category = EXCLUDED.category, risk_score = EXCLUDED.risk_score, source_enc = EXCLUDED.source_enc,
+			category = CASE WHEN e.status = 'WHITELIST' THEN $2::text ELSE EXCLUDED.category END,
+			risk_score = CASE WHEN e.status = 'WHITELIST' THEN 0 ELSE EXCLUDED.risk_score END,
+			source_enc = EXCLUDED.source_enc,
 			note_enc = EXCLUDED.note_enc, expires_at = EXCLUDED.expires_at, key_version = EXCLUDED.key_version,
 			value_enc = EXCLUDED.value_enc, -- key_version names the key of ALL three ciphertexts (C4)
-			updated_at = now()`,
-		actor.Email); err != nil {
+			updated_at = now()
+		WHERE $3::text = 'BLACKLIST' OR e.status = 'WHITELIST'`,
+		actor.Email, model.CategoryNone, status); err != nil {
 		return res, err
 	}
 
 	// Phải nằm trong cùng transaction với upsert: changefeed chỉ biết hash mới từ đây.
 	// Import có thể ghi hàng triệu dòng: chỉ lấy seq lớn nhất để gửi tín hiệu "đánh thức", không gửi từng hash.
 	var seqMax int64
-	if err := tx.QueryRow(ctx, `WITH ins AS (INSERT INTO change_log(value_hash) SELECT DISTINCT value_hash FROM import_stage RETURNING seq)
-		SELECT coalesce(max(seq), 0) FROM ins`).Scan(&seqMax); err != nil {
+
+	logSQL := `INSERT INTO change_log(value_hash) SELECT DISTINCT value_hash FROM import_stage RETURNING seq`
+	if status == model.StatusWhitelist {
+		// Chỉ ghi op remove (model.OpRemove) cho dòng thật sự là WHITELIST: dòng BLACKLIST bị bỏ qua phải còn nguyên trong filter.
+		logSQL = `INSERT INTO change_log(value_hash, op) SELECT DISTINCT value_hash, 2 FROM import_stage
+			JOIN blacklist_entries e USING (value_hash, type, match_type, value_blind)
+			WHERE e.status = 'WHITELIST' RETURNING seq`
+	}
+
+	if err := tx.QueryRow(ctx, `WITH ins AS (`+logSQL+`) SELECT coalesce(max(seq), 0) FROM ins`).Scan(&seqMax); err != nil {
 		return res, err
 	}
 

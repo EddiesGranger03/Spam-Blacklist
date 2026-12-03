@@ -158,7 +158,9 @@ Dùng `pgxpool`. Chia file: `store.go` (kết nối + migrate), `entries.go`, `i
 | `GetEntry(ctx, id)` | không thấy → `ErrNotFound` (`pgx.ErrNoRows`) |
 | `UpdateEntry(ctx, id, input, actor)` | chỉ sửa metadata (category/score/source/note/expires). **Giá trị không sửa** → muốn đổi giá trị thì xoá rồi thêm mới. Dùng `SELECT ... FOR UPDATE` lấy bản "before" cho audit |
 | `DeleteEntry(ctx, id, actor)` | `DELETE ... RETURNING` để có hash ghi change_log |
-| `ListEntries(ctx, filter)` | phân trang **keyset**: `WHERE id < $cursor ORDER BY id DESC LIMIT n` (không dùng OFFSET, OFFSET chậm kinh khủng với 300M dòng). Lọc theo type/category. Tìm kiếm: handler normalize `q` rồi truyền `SearchKeys`, store thêm điều kiện `value_hash = ANY($) AND value_normalized = ANY($)` |
+| `ListEntries(ctx, filter)` | trang kề dùng **keyset**: `WHERE id < $cursor ORDER BY id DESC LIMIT n` (`Back` = đọc ngược về trang trước), nhanh ở mọi vị trí. Chỉ khi nhảy tới một số trang mới dùng `OFFSET`, đếm từ đầu gần hơn và chỉ bỏ qua trên cột `id`; chậm dần theo độ sâu (đo 4 triệu dòng: 0,1–1 giây ở giữa danh sách). Lọc theo type/category/status. Tìm chính xác: handler chuẩn hóa `q` thành khóa rồi truyền `Search`, store thêm `value_hash = ANY($) AND value_blind = ANY($)` |
+| `CountEntries(ctx, filter)` | `count(*)` chính xác theo bộ lọc cho thanh trang; handler cache 15 giây khi đếm chậm hơn 50 ms |
+| `EntriesByID`, `SearchRowsAfter`, `SearchRowsByHash` | đọc theo id, và nạp dữ liệu cho index tìm kiếm trong RAM (mục 10.4) |
 | `FindMatches(ctx, keys)` | **hàm nóng nhất**. Một câu SQL duy nhất cho cả danh sách key: |
 
 ```sql
@@ -300,6 +302,8 @@ Admin Portal **không** dùng JWT; dùng **server-side session** (thu hồi tứ
 - Khởi động: nếu `CountAdmins==0` thì tạo admin từ `BootstrapAdminEmail/Password`; khuyến nghị bắt đổi mật khẩu ở lần đăng nhập đầu.
 
 ### 9.2 RBAC (phân quyền)
+Bảng dưới là **mặc định**. Admin chỉnh viewer/editor ở trang **Phân quyền** (`/admin/permissions`), lưu trong bảng `role_permissions` (dòng thiếu = mặc định), có hiệu lực ngay ở request kế tiếp. Admin luôn có mọi quyền.
+
 | Quyền | viewer | editor | admin |
 |---|---|---|---|
 | Xem/tìm entry, tab Check thử | ✔ | ✔ | ✔ |
@@ -308,7 +312,7 @@ Admin Portal **không** dùng JWT; dùng **server-side session** (thu hồi tứ
 | Xem audit log | ✘ | ✔ (chỉ đọc) | ✔ |
 | Quản lý user, API key | ✘ | ✘ | ✔ |
 
-Cài bằng middleware `RequireRole(min Role)` bọc từng nhóm route, **và kiểm lại trong handler ghi** (phòng thủ nhiều lớp). Ẩn nút trên giao diện chỉ là tiện ích, **không phải** bảo mật. Test: viewer gọi `POST` entry → 403.
+Cài bằng middleware `requirePerm(quyền...)` bọc từng nhóm route (`requireRole(admin)` cho Người dùng, Phân quyền, Live Inspector), **và kiểm lại trong handler ghi** (phòng thủ nhiều lớp). Ẩn nút trên giao diện chỉ là tiện ích, **không phải** bảo mật. Test: viewer gọi `POST` entry → 403.
 
 ### 9.3 CSRF
 - Mỗi session có `csrf_token` ngẫu nhiên (lưu cột `sessions.csrf_token`).
@@ -342,8 +346,8 @@ web/
 Parse bằng `template.ParseFS(web.FS, "templates/*.html")`. `html/template` tự escape HTML nên chống XSS — **tuyệt đối không dùng `template.HTML(...)` với dữ liệu người dùng/DB**.
 
 ### 10.2 Mẫu HTMX cần dùng
-- **Tìm kiếm:** `<input name="q" hx-get="/admin/entries" hx-trigger="keyup changed delay:300ms, search" hx-target="#table" hx-push-url="true">`
-- **Phân trang server-side (keyset):** server trả `NextCursor`; nút "Trang sau" là `hx-get="/admin/entries?after={{.NextCursor}}&q=..." hx-target="#table" hx-push-url="true"`. Quay lại = nút Back của trình duyệt (URL đã được push). Không dùng `OFFSET`.
+- **Tìm kiếm:** form `hx-post="/admin/entries/search" hx-target="#table" hx-push-url="false"`. Dùng **POST** và không push URL, để giá trị tìm không vào URL, lịch sử trình duyệt hay access log.
+- **Phân trang server-side:** thanh `« Đầu ‹ Trước 1 … 41 [42] 43 … n Sau › Cuối »` và ô "Đến trang" (`entries_pager` trong `entries.html`). Trước/Sau là link `?page=N&after=ID` hoặc `&before=ID` (keyset); các số trang là `?page=N` (OFFSET). Khi đang tìm, các nút POST lại form tìm kèm `page`. Cỡ trang 50/100/200 (`size`).
 - **Nhận biết request htmx:** header `HX-Request: true` → trả partial; ngược lại trả cả trang (để F5/link trực tiếp vẫn chạy).
 - **Xoá:** `hx-delete="/admin/entries/{{.ID}}" hx-confirm="Xoá mục này?" hx-target="closest tr" hx-swap="outerHTML"`.
 - **Form thêm/sửa:** `hx-post`/`hx-put`; lỗi validate trả lại form kèm thông báo với mã 422 (cần `htmx.config.responseHandling` cho phép swap 4xx, hoặc dùng sự kiện `htmx:beforeSwap` để cho phép).
@@ -353,7 +357,12 @@ Parse bằng `template.ParseFS(web.FS, "templates/*.html")`. `html/template` t�
 `GET /admin/login`, `POST /admin/login`, `POST /admin/logout`, `GET /admin/entries` (+partial), `GET /admin/entries/new`, `POST /admin/entries`, `GET /admin/entries/{id}/edit`, `PUT /admin/entries/{id}`, `DELETE /admin/entries/{id}`, `GET/POST /admin/import`, `GET /admin/export`, `GET /admin/audit`, `GET/POST /admin/check`, `GET/POST/DELETE /admin/users...` (admin), `GET/POST /admin/apikeys...` (admin: tạo, xoay, thu hồi; hiển thị key đúng 1 lần trong partial rồi biến mất).
 
 ### 10.4 Tìm kiếm cần lưu ý
-Tìm theo **giá trị chính xác sau khi normalize** (qua hash index), không phải `LIKE '%abc%'` — với 300M dòng, tìm chứa chuỗi cần hạ tầng riêng (OpenSearch hoặc index trigram) nên hoãn sang giai đoạn sau. Ghi rõ giới hạn này trên giao diện (placeholder: "nhập số điện thoại hoặc URL đầy đủ").
+DB chỉ lưu bản mã nên không `LIKE '%abc%'` được. Trang Blacklist trả kết quả theo thứ tự:
+1. **Khớp chính xác và luật bao trùm** (domain cha, prefix): tra DB qua blind index, luôn có.
+2. **Chứa đúng chuỗi tìm** (`vinfast`; `0901` hiểu là đầu số `+84901`): index trong RAM `internal/search`.
+3. **Chỉ nhìn giống** (đổi font, thay số): so skeleton của host, hiện nhãn "nhìn giống" và dạng Unicode của domain `xn--…`.
+
+Index giữ giá trị **đã giải mã trong RAM** của mỗi server, không ghi ra đĩa, log hay Redis. Nó dựng lúc khởi động rồi bám `change_log` mỗi 2 giây; đường check không dùng nó. Bảng lớn hơn `SEARCH_INDEX_MAX_ROWS` (mặc định 10 triệu) thì index tự tắt và chỉ còn mục 1; với hàng trăm triệu dòng cần hạ tầng riêng (OpenSearch). Không sửa lỗi gõ (`vinfsat` không ra `vinfast`). Vận hành: docs/RUNBOOK.md mục 18.
 
 ---
 

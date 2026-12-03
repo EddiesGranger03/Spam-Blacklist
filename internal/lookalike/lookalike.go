@@ -73,8 +73,8 @@ type Detector struct {
 	t       *table
 	list    []protected
 	exact   map[string]struct{} // domain đăng ký ASCII của các domain bảo vệ: không bao giờ gắn cờ
-	bySkel  map[string]int32    // skeleton(domain đăng ký) -> chỉ số trong list
-	byLabel map[string]int32    // skeleton(label thương hiệu) -> chỉ số, chỉ thương hiệu dài >= minLabelLen
+	bySkel  map[string]int32    // skeleton(domain đăng ký) -> chỉ số trong list; ^chỉ số (âm) = biến thể, xem addOneForI
+	byLabel map[string]int32    // như bySkel cho skeleton(label thương hiệu), chỉ thương hiệu dài >= minLabelLen
 }
 
 //go:embed data/protected.txt
@@ -84,6 +84,12 @@ var sharedTable = sync.OnceValues(func() (*table, error) {
 	raw, err := parseConfusables(confusablesTxt)
 	if err != nil {
 		return nil, err
+	}
+
+	for r, v := range extraConfusables {
+		if _, ok := raw[r]; !ok {
+			raw[r] = v
+		}
 	}
 
 	return buildTable(raw), nil
@@ -194,7 +200,57 @@ func New(domains []string) (*Detector, error) {
 		}
 	}
 
+	// Sau khi mọi skeleton thật đã có trong map, để biến thể không bao giờ chiếm chỗ của một domain bảo vệ khác.
+	for i, p := range d.list {
+		idx := int32(i) // #nosec G115 -- như trên
+		_, suffix, _ := strings.Cut(p.domain, ".")
+		addOneForI(d.bySkel, Skeleton(p.brand), "."+Skeleton(suffix), idx)
+
+		if utf8.RuneCountInString(p.brand) >= minLabelLen {
+			addOneForI(d.byLabel, Skeleton(p.brand), "", idx)
+		}
+	}
+
 	return d, nil
+}
+
+// maxOneForI giới hạn số chữ "i" được xét mỗi thương hiệu (2^n biến thể).
+const maxOneForI = 5
+
+// addOneForI thêm các biến thể của brand có một số chữ "i" đổi thành "l": skeleton của "1" là "l", nên "1nstagram" thành
+// "lnstagram". Lưu ^idx để lúc tra chỉ nhận khi chữ thật có "1" (xem resolve). Làm lúc khởi động, đường check không thêm lần tra nào.
+func addOneForI(m map[string]int32, brand, suffix string, idx int32) {
+	var at []int
+
+	for i := range len(brand) {
+		if brand[i] == 'i' && len(at) < maxOneForI {
+			at = append(at, i)
+		}
+	}
+
+	for set := 1; set < 1<<len(at); set++ {
+		b := []byte(brand)
+
+		for j, i := range at {
+			if set&(1<<j) != 0 {
+				b[i] = 'l'
+			}
+		}
+
+		key := string(b) + suffix
+		if _, ok := m[key]; !ok {
+			m[key] = ^idx
+		}
+	}
+}
+
+// resolve đổi giá trị trong bySkel/byLabel thành chỉ số trong list. orig là label thương hiệu như đã gõ.
+func resolve(idx int32, orig string) (int32, bool) {
+	if idx >= 0 {
+		return idx, true
+	}
+
+	return ^idx, strings.IndexByte(orig, '1') >= 0
 }
 
 // Len trả về số domain được bảo vệ.
@@ -300,7 +356,9 @@ func (d *Detector) CheckHost(host string) Finding {
 
 	// 1. Cả domain đăng ký có cùng skeleton với domain bảo vệ: gmаil.com, rnomo.vn, g00gle.com.
 	if idx, ok := d.bySkel[string(sk[starts[brandIdx]:ends[n-1]])]; ok {
-		return Finding{Of: d.list[idx].domain, Reason: ReasonConfusable}
+		if idx, ok = resolve(idx, labels[brandIdx]); ok {
+			return Finding{Of: d.list[idx].domain, Reason: ReasonConfusable}
+		}
 	}
 
 	// 2. Label thương hiệu là bản giả, khác TLD: gmаil.net, g00gle.xyz.
@@ -330,7 +388,9 @@ func (d *Detector) CheckHost(host string) Finding {
 	for i := 0; i < brandIdx; i++ {
 		for j := i; j < brandIdx && j < i+maxWindow; j++ {
 			if idx, ok := d.bySkel[string(sk[starts[i]:ends[j]])]; ok {
-				return Finding{Of: d.list[idx].domain, Reason: ReasonSubdomain}
+				if idx, ok = resolve(idx, labels[i]); ok {
+					return Finding{Of: d.list[idx].domain, Reason: ReasonSubdomain}
+				}
 			}
 		}
 
@@ -351,6 +411,10 @@ func (d *Detector) CheckHost(host string) Finding {
 func (d *Detector) labelMatch(skel []byte, orig string) (int32, bool) {
 	idx, ok := d.byLabel[string(skel)]
 	if !ok {
+		return 0, false
+	}
+
+	if idx, ok = resolve(idx, orig); !ok {
 		return 0, false
 	}
 
@@ -413,6 +477,51 @@ func (d *Detector) appendSkeleton(dst []byte, label string) ([]byte, bool) {
 	}
 
 	return dst, ss.mixed()
+}
+
+// Skeleton trả về dạng "nhìn giống" của một host hoặc một phần host: giải mã punycode từng label rồi map confusable như
+// CheckHost. Dùng cho tìm kiếm ở trang admin, không dùng trên đường check.
+func Skeleton(host string) string {
+	t, err := sharedTable()
+	if err != nil {
+		return host // dữ liệu nhúng hỏng: New cũng báo lỗi này lúc khởi động
+	}
+
+	d := Detector{t: t}
+	dst := make([]byte, 0, len(host)+8)
+
+	for i, l := range strings.Split(host, ".") {
+		if i > 0 {
+			dst = append(dst, '.')
+		}
+
+		dst, _ = d.appendSkeleton(dst, decodeLabel(strings.ToLower(l)))
+	}
+
+	return string(dst)
+}
+
+// Unicode giải mã các label punycode trong host của một URL đã chuẩn hóa (host[/path]). Chuỗi rỗng nếu không có gì để giải mã.
+func Unicode(value string) string {
+	if !strings.Contains(value, "xn--") {
+		return ""
+	}
+
+	host, path := value, ""
+	if i := strings.IndexAny(value, "/?"); i >= 0 {
+		host, path = value[:i], value[i:]
+	}
+
+	labels := strings.Split(host, ".")
+	for i, l := range labels {
+		labels[i] = decodeLabel(l)
+	}
+
+	if u := strings.Join(labels, "."); u != host {
+		return u + path
+	}
+
+	return ""
 }
 
 func isASCII(s string) bool {

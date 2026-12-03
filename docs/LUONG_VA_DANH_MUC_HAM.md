@@ -116,7 +116,7 @@ Khi Admin thêm/sửa/xóa 1 entry (gồm đổi `status` BLACKLIST/WHITELIST ho
 
 ```mermaid
 flowchart TD
-    A["Admin POST/PUT /admin/entries hoac /admin/import"] --> B["Middleware: requireSession -> csrfProtect -> requireRole(Editor)"]
+    A["Admin POST/PUT /admin/entries hoac /admin/import"] --> B["Middleware: requireSession -> csrfProtect -> requirePerm(entries.edit / import)"]
     B --> C1["Don le: CreateEntry / UpdateEntry(Key) / DeleteEntry"]
     B --> C2["CSV lon: importStart -> guardImport -> runImport"]
     C1 --> D["Tx: ghi blacklist_entries + change_log(value_hash, op) + audit_logs (HMAC chain)"]
@@ -151,7 +151,7 @@ flowchart TD
 ### Luồng 4: Xác thực Admin, RBAC, CSRF, Audit Chain & Live Inspector
 
 - **Đăng nhập Admin**: [`loginSubmit`](../internal/handler/admin_auth.go#L47) kiểm tra `sameOrigin`, đọc cookie thiết bị tin cậy (`VerifyDevice`), siết 3 tầng throttle (`IP`, `email|IP`, `email`), áp dụng [`loginBackoff`](../internal/handler/admin_auth.go#L23) nếu không phải thiết bị tin cậy, chống timing attack khi email không tồn tại bằng [`BurnTime`](../internal/auth/auth.go#L82), rồi verify mật khẩu Argon2id (`VerifyPassword`).
-- **Session & RBAC**: Mọi route `/admin/*` sau login đi qua [`requireSession`](../internal/handler/middleware.go#L174) (idle timeout 30m, absolute timeout 12h), [`csrfProtect`](../internal/handler/middleware.go#L246) (cho POST/PUT/PATCH/DELETE), và [`requireRole`](../internal/handler/middleware.go#L217) theo 3 cấp (`Viewer=1`, `Editor=2`, `Admin=3`).
+- **Session & RBAC**: Mọi route `/admin/*` sau login đi qua [`requireSession`](../internal/handler/middleware.go#L174) (idle timeout 30m, absolute timeout 12h), [`csrfProtect`](../internal/handler/middleware.go#L246) (cho POST/PUT/PATCH/DELETE), và [`requireRole`](../internal/handler/middleware.go#L217) theo 3 cấp (`Viewer=1`, `Editor=2`, `Admin=3`) cho trang chỉ dành cho admin, `requirePerm` cho các trang còn lại (quyền chỉnh ở `/admin/permissions`, đọc cùng phiên trong `GetSession`).
 - **Audit Chain**: Mọi thao tác quan trọng ghi vào `audit_logs` thông qua [`writeAudit`](../internal/store/auditchain.go#L82) được tuần tự hóa bằng `pg_advisory_xact_lock(727275)` và băm nối chuỗi với bản ghi trước qua HMAC-SHA256 ([`auditHash`](../internal/store/auditchain.go#L58)). Admin có thể bấm kiểm tra toàn vẹn qua [`auditVerify`](../internal/handler/admin_manage.go#L314). Dữ liệu nhạy cảm trước khi lưu audit được che bởi [`auditView`](../internal/store/sealed.go#L62).
 - **Live Inspector**: Middleware [`instrument`](../internal/handler/middleware.go#L98) ghi nhận HTTP request vào ring buffer [`inspector.Inspector`](../internal/inspector/inspector.go#L52) (đã che `X-API-Key`, `Authorization`, password, CSRF token). Ở chế độ dev, [`lookupHandlerSource`](../internal/handler/admin_inspector_source.go#L74) dùng `go/parser` + `go/ast` đọc trực tiếp source code hàm handler tương ứng để hiển thị trên UI.
 
@@ -257,6 +257,17 @@ flowchart TD
 - [`WhitelistEligible`](../internal/normalize/normalize.go#L202): WHITELIST chỉ được thắng khi khớp một khóa không `Broadened` (không qua host bỏ port / exact bỏ query), và nếu URL có `%2f` thì prefix/exact còn phải khớp cả cách hiểu giải mã (domain không phụ thuộc path). Chặn open redirect `site.com/redirect?to=evil.com` qua whitelist exact `site.com/redirect`. BLACKLIST khớp qua mọi khóa.
 - [`URLEntryWithinLimits`](../internal/normalize/normalize.go#L224): Cho migration biết entry cũ nào vượt giới hạn tầng (báo `too_deep` trong audit).
 - [`CanonicalURLValue`](../internal/normalize/normalize.go#L239): Dùng bởi `store/urlmigrate.go` để chuẩn hóa lại giá trị URL đã có sẵn trong DB. Bất biến "giữ khóa dữ liệu đang lưu" được kiểm bằng `TestEntryKeysUnchangedForStoredData` (corpus golden `testdata/entry_keys_golden.tsv` sinh từ luật trước đợt gia cố).
+
+#### [`internal/normalize/detect.go`](../internal/normalize/detect.go)
+- [`PartialNeedles`](../internal/normalize/detect.go#L68): Đổi chuỗi admin gõ thành chuỗi con cần tìm trong URL và trong số E.164 (`0901` → `+84901`).
+
+#### [`internal/search/search.go`](../internal/search/search.go) (index tìm kiếm trong RAM, chỉ cho trang Admin)
+Luồng: `SearchRowsAfter` → giải mã → `base` (giá trị chữ thường) + `look` (skeleton của host có punycode hoặc 0/1) → `sync` áp `change_log` mỗi 2 giây.
+- [`New`](../internal/search/search.go#L221), [`Run`](../internal/search/search.go#L352) & [`step`](../internal/search/search.go#L379): Vòng nền: dựng, đồng bộ, dựng lại khi quá 100.000 hash thay đổi.
+- [`build`](../internal/search/search.go#L410), [`sync`](../internal/search/search.go#L481) & [`apply`](../internal/search/search.go#L514): Lấy con trỏ `change_log` trước khi đọc bảng rồi áp lại, nên không mất thay đổi nào.
+- [`Search`](../internal/search/search.go#L231) & [`scan`](../internal/search/search.go#L304): Quét song song (tối đa nửa số CPU, 2 lượt cùng lúc), trả hai nhóm `exact` và `similar`.
+- [`lookFold`](../internal/search/search.go#L86) & [`lookNeedle`](../internal/search/search.go#L89): Skeleton của `lookalike`, cộng `в`, `н` và `i` = `l`; bỏ qua chuỗi tìm ngắn hơn 3 ký tự, có path hoặc không có chữ cái.
+- Dùng [`Skeleton`](../internal/lookalike/lookalike.go#L484); trang Admin dùng [`Unicode`](../internal/lookalike/lookalike.go#L505) để hiện dạng Unicode.
 
 #### [`internal/seal/seal.go`](../internal/seal/seal.go)
 - [`WithRetiredKeys`](../internal/seal/seal.go#L53): Option truyền map key các phiên bản cũ vào `seal.New`.
@@ -387,6 +398,7 @@ flowchart TD
 - [`instrument`](../internal/handler/middleware.go#L98): Ghi nhận metric HTTP, log `slog` và đẩy request vào `Inspector` (chỉ đọc trước tối đa 2048B body với các route `/admin` POST/PUT/PATCH không phải nội bộ Inspector).
 - [`sessionFrom`](../internal/handler/middleware.go#L157), [`redirectToLogin`](../internal/handler/middleware.go#L163), [`requireSession`](../internal/handler/middleware.go#L174): Xác thực cookie session Admin (check disable, `sessionIdle=30m`, `sessionAbsolute=12h`), tự gia hạn `LastSeenAt` nếu quá 1 phút.
 - [`requireRole`](../internal/handler/middleware.go#L217): Kiểm tra quyền `Role.AtLeast(min)` cho group route.
+- `requirePerm`: Kiểm tra quyền `Role.Allowed(id, Session.Perms)`; thiếu quyền thì 403.
 - [`sameOrigin`](../internal/handler/middleware.go#L232) & [`csrfProtect`](../internal/handler/middleware.go#L246): Chống CSRF cho các method ghi (`POST`/`PUT`/`PATCH`/`DELETE`) qua check Origin/Referer + token trong header `X-CSRF-Token` hoặc form `csrf_token`.
 - [`clearCookie`](../internal/handler/middleware.go#L275): Xóa cookie session khi logout/hết hạn.
 - [`templateFuncs`](../internal/handler/middleware.go#L280): Đăng ký các hàm phụ cho HTML template (`fmtTime`, `fmtTimePtr`, `expired`, `shorten`, `deref`, `lower`, `statusClass`, `latencyClass`).
@@ -407,7 +419,9 @@ flowchart TD
 
 #### [`internal/handler/admin_entries.go`](../internal/handler/admin_entries.go)
 - [`actorOf`](../internal/handler/admin_entries.go#L22): Lấy thông tin `model.Actor` từ session hoặc trạng thái `AuthDisabled`.
-- [`listEntries`](../internal/handler/admin_entries.go#L85): Hiển thị danh sách blacklist (phân trang keyset, tìm kiếm exact theo value đã chuẩn hóa).
+- [`listEntries`](../internal/handler/admin_entries.go#L94), [`searchEntries`](../internal/handler/admin_entries.go#L100) & [`showEntries`](../internal/handler/admin_entries.go#L376): Danh sách theo bộ lọc (GET) và tìm kiếm (POST, giá trị tìm không vào URL), cùng dựng một bảng.
+- [`listPage`](../internal/handler/admin_entries.go#L276), [`newPager`](../internal/handler/admin_entries.go#L205) & [`countEntries`](../internal/handler/admin_entries.go#L245): Phân trang 1 ↔ n: trang kề bằng keyset (`after`/`before`), nhảy số trang bằng OFFSET từ đầu gần hơn; tổng số được cache 15 giây khi đếm chậm.
+- [`searchPage`](../internal/handler/admin_entries.go#L313) & [`resolveLookup`](../internal/handler/admin_entries.go#L132): Ghép kết quả: khớp chính xác (DB) → chứa chuỗi → chỉ nhìn giống (`internal/search`).
 - [`renderForm`](../internal/handler/admin_entries.go#L171), [`newEntryForm`](../internal/handler/admin_entries.go#L187), [`parseEntryForm`](../internal/handler/admin_entries.go#L192): Render và parse dữ liệu form thêm/sửa entry (kèm `Store.ParseExpiry` và `EntryInput.Validate`).
 - [`suggestURLMatchType`](../internal/handler/admin_entries.go#L63): Entry URL để match_type mặc định (domain) nhưng có path/query/port: `createEntry` không lưu mà hiện lại form với `prefix` (có query thì `exact`) chọn sẵn và giải thích (`entryForm.Notice`), để admin xác nhận; SĐT không đi qua nhánh này. `web/static/entries.js` (`vsfMatchHint`) hiện gợi ý tức thời khi gõ (chỉ tham khảo, server quyết định).
 - [`createEntry`](../internal/handler/admin_entries.go#L224), [`entryID`](../internal/handler/admin_entries.go#L270), [`editEntryForm`](../internal/handler/admin_entries.go#L276), [`updateEntry`](../internal/handler/admin_entries.go#L303), [`deleteEntry`](../internal/handler/admin_entries.go#L358): Các handler CRUD entry cho Editor/Admin.
@@ -451,7 +465,9 @@ flowchart TD
 - [`scanEntry`](../internal/store/entries.go#L25) & [`scanEntryHash`](../internal/store/entries.go#L49): Đọc row SQL vào struct `model.Entry` và giải mã thông qua `openEntry`.
 - [`logChange`](../internal/store/entries.go#L57): Ghi bản ghi vào outbox `change_log` ngay trong cùng transaction với thao tác entry.
 - [`CreateEntry`](../internal/store/entries.go#L63), [`GetEntry`](../internal/store/entries.go#L118), [`UpdateEntry`](../internal/store/entries.go#L124), [`DeleteEntry`](../internal/store/entries.go#L177): CRUD cho bảng phân vùng `blacklist_entries`. Riêng `UpdateEntry` khóa dòng và mã hóa lại toàn bộ 3 cột sealed dưới `key_version` hiện hành. Mọi thao tác ghi đều đồng thời gọi `logChange` và `writeAudit`.
-- [`ListEntries`](../internal/store/entries.go#L212): Phân trang keyset theo `id` cho trang Admin, hỗ trợ lọc chính xác qua `value_hash`/`value_blind`.
+- [`ListEntries`](../internal/store/entries.go#L396): Phân trang keyset theo `id` cho trang Admin (`Back` đọc ngược, `Offset` khi nhảy trang), lọc chính xác qua `value_hash`/`value_blind`.
+- [`CountEntries`](../internal/store/entries.go#L381) & [`EntriesByID`](../internal/store/entries.go#L582): Tổng số theo bộ lọc; đọc một trang kết quả tìm theo id, giữ thứ tự.
+- [`SearchRowsAfter`](../internal/store/entries.go#L609), [`SearchRowsByHash`](../internal/store/entries.go#L614) & [`searchRows`](../internal/store/entries.go#L618): Nạp và cập nhật index tìm kiếm (chỉ giải mã `value`, đọc từ replica như `ChangesSince`).
 - [`FindMatches`](../internal/store/entries.go#L292): Hàm query nóng của `checker`: chạy trên `s.read` (Replica), dùng `= ANY(...)` trên `value_hash` để Postgres tỉa partition (partition pruning), sau đó đối chiếu chính xác bộ `(hash, type, match_type, blind)` trong Go và bỏ qua dòng đã hết hạn.
 - [`AllHashes`](../internal/store/entries.go#L352) & [`EstimatedCount`](../internal/store/entries.go#L372): Cung cấp toàn bộ hash đang còn hiệu lực và ước lượng số dòng từ `pg_class` (`blacklist_entries_p%`) cho `changefeed.Rebuild`.
 - [`ExportBatch`](../internal/store/entries.go#L380): Đọc keyset từng batch 10k dòng để stream CSV trong `exportCSV`.

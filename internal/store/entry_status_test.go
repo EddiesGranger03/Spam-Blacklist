@@ -254,3 +254,138 @@ func TestUpdateEntryKeyMovesRow(t *testing.T) {
 		t.Fatalf("type change must be rejected: %v", err)
 	}
 }
+
+// TestWhitelistHasNoThreatCategory kiểm tra luật none/0 của WHITELIST trên mọi đường ghi: create, update, đổi giá trị, import.
+func TestWhitelistHasNoThreatCategory(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	spam := model.EntryInput{Category: "spam", RiskScore: 50}
+	with := func(status, category string) model.EntryInput {
+		return model.EntryInput{Status: status, Category: category, RiskScore: 50}
+	}
+
+	check := func(name string, e model.Entry, err error, status, category string, risk int) {
+		t.Helper()
+
+		if err != nil || e.Status != status || e.Category != category || e.RiskScore != risk {
+			t.Fatalf("%s: got %s/%s/%d err=%v, want %s/%s/%d", name, e.Status, e.Category, e.RiskScore, err, status, category, risk)
+		}
+	}
+
+	k := mustKey(t, normalize.TypePhone, "", "0905333001")
+
+	// BLACKLIST (kể cả status rỗng) không được mang none.
+	for _, st := range []string{"", model.StatusBlacklist} {
+		if _, err := s.CreateEntry(ctx, k, with(st, model.CategoryNone), actor); !errors.Is(err, normalize.ErrInvalid) {
+			t.Fatalf("create status %q with none: %v", st, err)
+		}
+	}
+
+	e, err := s.CreateEntry(ctx, k, with(model.StatusWhitelist, "spam"), actor)
+	check("create WHITELIST", e, err, model.StatusWhitelist, model.CategoryNone, 0)
+
+	got, err := s.UpdateEntry(ctx, e.ID, spam, actor)
+	check("blank-status update", got, err, model.StatusWhitelist, model.CategoryNone, 0)
+
+	got, err = s.UpdateEntryIfUnchanged(ctx, e.ID, spam, got.UpdatedAt, actor)
+	check("if-unchanged update", got, err, model.StatusWhitelist, model.CategoryNone, 0)
+
+	k2 := mustKey(t, normalize.TypePhone, "", "0905333002")
+	got, err = s.UpdateEntryKey(ctx, e.ID, spam, &k2, actor)
+	check("value change", got, err, model.StatusWhitelist, model.CategoryNone, 0)
+
+	// Dòng WHITELIST cũ còn mang scam/80: import ghi đè phải đưa về none/0, các trường khác vẫn cập nhật.
+	if _, err := s.write.Exec(ctx, `UPDATE blacklist_entries SET category='scam', risk_score=80 WHERE id=$1`, e.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	bl := mustKey(t, normalize.TypePhone, "", "0905333003")
+	if _, err := s.CreateEntry(ctx, bl, spam, actor); err != nil {
+		t.Fatal(err)
+	}
+
+	imp := model.EntryInput{Category: "phishing", RiskScore: 90, Source: "csv", Note: "imported"}
+
+	res, err := s.Import(ctx, &sliceIter{rows: []ImportRow{{Key: k2, Input: imp}, {Key: bl, Input: imp}}}, actor)
+	if err != nil || res.Updated != 2 {
+		t.Fatalf("import: %+v %v", res, err)
+	}
+
+	got, err = s.GetEntry(ctx, e.ID)
+	check("import over WHITELIST", got, err, model.StatusWhitelist, model.CategoryNone, 0)
+
+	if got.Source != "csv" || got.Note != "imported" {
+		t.Fatalf("other imported fields must still update: %+v", got)
+	}
+
+	m, err := s.FindMatches(ctx, []normalize.Key{bl})
+	if err != nil || len(m) != 1 {
+		t.Fatalf("find BLACKLIST: %+v %v", m, err)
+	}
+
+	check("import over BLACKLIST", m[0], nil, model.StatusBlacklist, "phishing", 90)
+
+	// Import thẳng một dòng none (không qua iterator CSV) cũng bị từ chối.
+	none := ImportRow{Key: k, Input: model.EntryInput{Category: model.CategoryNone}}
+	if _, err := s.Import(ctx, &sliceIter{rows: []ImportRow{none}}, actor); !errors.Is(err, normalize.ErrInvalid) {
+		t.Fatalf("import none: %v", err)
+	}
+
+	// WHITELIST -> BLACKLIST cần category thật, cả khi đổi giá trị cùng lúc; lần bị từ chối không đổi gì.
+	for _, nk := range []*normalize.Key{nil, &k} {
+		if _, err := s.UpdateEntryKey(ctx, e.ID, with(model.StatusBlacklist, model.CategoryNone), nk, actor); !errors.Is(err, normalize.ErrInvalid) {
+			t.Fatalf("flip with none: %v", err)
+		}
+	}
+
+	got, err = s.GetEntry(ctx, e.ID)
+	check("after rejected flip", got, err, model.StatusWhitelist, model.CategoryNone, 0)
+
+	got, err = s.UpdateEntry(ctx, e.ID, with(model.StatusBlacklist, "scam"), actor)
+	check("flip with scam", got, err, model.StatusBlacklist, "scam", 50)
+
+	if _, err := s.UpdateEntry(ctx, e.ID, with("", model.CategoryNone), actor); !errors.Is(err, normalize.ErrInvalid) {
+		t.Fatalf("blank-status update of a BLACKLIST row with none: %v", err)
+	}
+}
+
+// TestImportAsWhitelist kiểm tra nạp WHITELIST: dòng mới là none/0, dòng BLACKLIST giữ nguyên và không bị gỡ khỏi filter.
+func TestImportAsWhitelist(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	good := mustKey(t, normalize.TypeURL, normalize.MatchDomain, "good.vn")
+	bad := mustKey(t, normalize.TypeURL, normalize.MatchDomain, "bad.vn")
+
+	if _, err := s.CreateEntry(ctx, bad, model.EntryInput{Category: "scam", RiskScore: 80}, actor); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, want := range []ImportResult{{Inserted: 1, Skipped: 1, Rows: 2, Batches: 1}, {Updated: 1, Skipped: 1, Rows: 2, Batches: 1}} {
+		it := &sliceIter{rows: []ImportRow{{Key: good}, {Key: bad}}}
+		if res, err := s.ImportWith(ctx, it, actor, ImportOptions{Status: model.StatusWhitelist}); err != nil || res != want {
+			t.Fatalf("import %d: %+v %v, want %+v", i, res, err, want)
+		}
+	}
+
+	g, err := s.FindMatches(ctx, []normalize.Key{good})
+	if err != nil || len(g) != 1 || g[0].Status != model.StatusWhitelist || g[0].Category != model.CategoryNone || g[0].RiskScore != 0 {
+		t.Fatalf("good: %+v %v", g, err)
+	}
+
+	b, err := s.FindMatches(ctx, []normalize.Key{bad})
+	if err != nil || len(b) != 1 || b[0].Status != model.StatusBlacklist || b[0].Category != "scam" || b[0].RiskScore != 80 {
+		t.Fatalf("bad: %+v %v", b, err)
+	}
+
+	var goodAdd, badRemove int
+
+	err = s.write.QueryRow(ctx, `SELECT count(*) FILTER (WHERE value_hash=$1 AND op IS DISTINCT FROM 2),
+		count(*) FILTER (WHERE value_hash=$2 AND op=2) FROM change_log`, good.Hash, bad.Hash).Scan(&goodAdd, &badRemove)
+	if err != nil || goodAdd != 0 || badRemove != 0 {
+		t.Fatalf("change_log: whitelist add=%d, blacklist remove=%d, %v", goodAdd, badRemove, err)
+	}
+
+	if _, err := s.ImportWith(ctx, &sliceIter{}, actor, ImportOptions{Status: "x"}); !errors.Is(err, normalize.ErrInvalid) {
+		t.Fatalf("unknown status: %v", err)
+	}
+}
