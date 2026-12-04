@@ -341,3 +341,58 @@ func TestWhitelistBeatsBlacklistRules(t *testing.T) {
 		t.Fatalf("blacklist only: %+v", r)
 	}
 }
+
+// TestBestPriority: whitelist thắng blacklist bất kể risk; cùng nhóm thì risk cao nhất, hòa thì id nhỏ nhất.
+func TestBestPriority(t *testing.T) {
+	bl := func(id int64, risk int) model.Entry {
+		return model.Entry{ID: id, RiskScore: risk, Status: model.StatusBlacklist}
+	}
+	wl := func(id int64, risk int) model.Entry {
+		return model.Entry{ID: id, RiskScore: risk, Status: model.StatusWhitelist}
+	}
+
+	tests := []struct {
+		name    string
+		entries []model.Entry
+		wantID  int64
+	}{
+		{"empty", nil, 0},
+		{"highest risk", []model.Entry{bl(1, 10), bl(2, 90), bl(3, 50)}, 2},
+		{"tie lowest id", []model.Entry{bl(5, 70), bl(3, 70), bl(4, 70)}, 3},
+		{"whitelist first", []model.Entry{wl(9, 0), bl(1, 100)}, 9},
+		{"whitelist last", []model.Entry{bl(1, 100), wl(9, 0)}, 9},
+		{"among whitelists", []model.Entry{bl(1, 100), wl(9, 5), wl(8, 5)}, 8},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := best(tt.entries)
+			if tt.wantID == 0 {
+				if m != nil {
+					t.Fatalf("want nil, got %+v", m)
+				}
+				return
+			}
+			if m == nil || m.EntryID != tt.wantID {
+				t.Fatalf("best = %+v, want id %d", m, tt.wantID)
+			}
+		})
+	}
+}
+
+// TestSetBatchConcurrencyDisable: n <= 0 bỏ semaphore toàn cục, acquire luôn thành công kể cả ctx đã hủy.
+func TestSetBatchConcurrencyDisable(t *testing.T) {
+	c := newChecker(fakeFilter{true}, newMemCache(), &fakeFinder{})
+	c.SetBatchConcurrency(2)
+	if cap(c.batchSlots) != 2 {
+		t.Fatal("semaphore not sized")
+	}
+	c.SetBatchConcurrency(0)
+	if c.batchSlots != nil {
+		t.Fatal("n=0 must disable the global limit")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !c.acquireBatchSlot(ctx) {
+		t.Fatal("no limit: acquire must succeed")
+	}
+}

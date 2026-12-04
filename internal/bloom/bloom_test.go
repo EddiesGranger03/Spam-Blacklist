@@ -138,3 +138,33 @@ func TestConcurrentRebuildRejected(t *testing.T) {
 
 	close(release)
 }
+
+// TestManagerItemsAndSize phủ Items/SizeBytes trước và sau khi dựng filter.
+func TestManagerItemsAndSize(t *testing.T) {
+	m := NewManager()
+	if m.Items() != 0 || m.SizeBytes() != 0 {
+		t.Fatal("not-ready manager must report zero")
+	}
+
+	err := m.Rebuild(context.Background(), 1000, func(_ context.Context, emit func(uint64)) error {
+		for i := uint64(0); i < 10; i++ {
+			emit(i)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if m.Items() != 10 {
+		t.Fatalf("Items = %d, want 10", m.Items())
+	}
+	if m.SizeBytes() != New(1000).SizeBytes() {
+		t.Fatalf("SizeBytes = %d", m.SizeBytes())
+	}
+
+	m.Add(99)
+	if m.Items() != 11 || !m.Test(99) {
+		t.Fatal("Add must count and be visible")
+	}
+}

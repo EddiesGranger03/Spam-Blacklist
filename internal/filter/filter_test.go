@@ -231,3 +231,58 @@ func TestManagerNotReady(t *testing.T) {
 		t.Fatal("after swap: ready, empty filter, source recorded")
 	}
 }
+
+// TestManagerAccessors phủ các accessor của Manager/Layered/BinaryFuse ở cả trạng thái chưa sẵn sàng và đã swap.
+func TestManagerAccessors(t *testing.T) {
+	m := NewManager()
+	if m.Current() != nil || m.Items() != 0 || m.SizeBytes() != 0 || m.Source() != (Source{}) {
+		t.Fatal("empty manager must report zero values")
+	}
+	if fill, rem := m.DeltaPressure(); fill != 0 || rem != 0 {
+		t.Fatalf("DeltaPressure on empty manager = %v, %v", fill, rem)
+	}
+
+	var nilFuse *BinaryFuse
+	if nilFuse.Bits() != Width8 || nilFuse.SizeBytes() != 0 {
+		t.Fatal("nil fuse: Bits=8, SizeBytes=0")
+	}
+
+	for _, width := range []int{Width8, Width16} {
+		keys := randomKeys(1000, uint64(width))
+		f, err := BuildBinaryFuse(keys, width)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Bits() != width {
+			t.Fatalf("Bits() = %d, want %d", f.Bits(), width)
+		}
+		if f.SizeBytes() == 0 {
+			t.Fatal("built fuse must have non-zero size")
+		}
+
+		l := NewLayered(f, 100)
+		m.Swap(l, Source{SnapshotID: 3, CursorXID: "x", CursorSeq: 9})
+		if m.Current() != l || l.Static() != f {
+			t.Fatal("Current/Static must return installed layers")
+		}
+		l.Add(42)
+		l.Remove(keys[0])
+		if got := m.Items(); got != f.Items+1 {
+			t.Fatalf("Items = %d, want %d", got, f.Items+1)
+		}
+		if m.SizeBytes() != l.Stats().Bytes || m.SizeBytes() < f.SizeBytes() {
+			t.Fatal("SizeBytes must include static layer")
+		}
+		if fill, rem := m.DeltaPressure(); fill <= 0 || fill != l.DeltaFillRatio() || rem != 1 { // deltaCap được làm tròn lên (>= MinDeltaCapacity)
+			t.Fatalf("DeltaPressure = %v, %v", fill, rem)
+		}
+	}
+}
+
+// TestDeltaFillRatioZeroCapacity: NewLayered(.., 0) không được chia cho 0.
+func TestDeltaFillRatioZeroCapacity(t *testing.T) {
+	l := &Layered{}
+	if r := l.DeltaFillRatio(); r != 0 {
+		t.Fatalf("DeltaFillRatio with zero cap = %v", r)
+	}
+}

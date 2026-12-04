@@ -2,6 +2,7 @@ package urlrisk
 
 import (
 	"math/rand/v2"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -226,4 +227,95 @@ func BenchmarkAssess(b *testing.B) {
 			}
 		})
 	}
+}
+
+// TestLevelString phủ mọi nhánh của Level.String.
+func TestLevelString(t *testing.T) {
+	for l, want := range map[Level]string{None: "none", Suspicious: "suspicious", Dangerous: "dangerous", Level(99): "none"} {
+		if got := l.String(); got != want {
+			t.Errorf("Level(%d).String() = %q, want %q", l, got, want)
+		}
+	}
+}
+
+// TestCategory kiểm tra chọn nhóm theo tổng trọng số và luật hòa malware > phishing > scam.
+func TestCategory(t *testing.T) {
+	tests := []struct {
+		name string
+		sigs []Signal
+		want string
+	}{
+		{"no signals", nil, Scam},
+		{"generic only", []Signal{{Name: "tld", Weight: 0.3}}, Scam},
+		{"phishing wins", []Signal{{Weight: 0.5, Cat: Phishing}, {Weight: 0.2, Cat: Scam}}, Phishing},
+		{"scam wins", []Signal{{Weight: 0.1, Cat: Phishing}, {Weight: 0.2, Cat: Scam}}, Scam},
+		{"malware wins", []Signal{{Weight: 0.6, Cat: Malware}, {Weight: 0.5, Cat: Phishing}}, Malware},
+		{"tie malware phishing", []Signal{{Weight: 0.5, Cat: Malware}, {Weight: 0.5, Cat: Phishing}}, Malware},
+		{"tie phishing scam", []Signal{{Weight: 0.5, Cat: Scam}, {Weight: 0.5, Cat: Phishing}}, Phishing},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Category(tt.sigs); got != tt.want {
+				t.Fatalf("Category = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestIsIPHost phủ dạng IPv4/IPv6/số nguyên/hex mà trình duyệt chấp nhận và các host không phải IP.
+func TestIsIPHost(t *testing.T) {
+	tests := []struct {
+		h    string
+		want bool
+	}{
+		{"", false},
+		{"1.2.3.4", true},
+		{"2001:db8::1", true},
+		{"2001:db8::zz", false},
+		{"3232235777", true}, // 192.168.1.1 dạng thập phân
+		{"1234567", false},   // quá ngắn để là IPv4 thập phân
+		{"0xc0a80101", true},
+		{"0x", false},
+		{"0xzz", false},
+		{"example.com", false},
+		{"a.b.c.4", false},
+		{"999.1.1.1", false},
+	}
+	for _, tt := range tests {
+		if got := IsIPHost(tt.h); got != tt.want {
+			t.Errorf("IsIPHost(%q) = %v, want %v", tt.h, got, tt.want)
+		}
+	}
+}
+
+// TestSmallHelpers phủ nhánh biên của nextDot, regLabel, isASCII và wordSet.count.
+func TestSmallHelpers(t *testing.T) {
+	if nextDot("a.b", 5) != 3 || nextDot("ab", 0) != 2 || nextDot("a.b", 0) != 1 {
+		t.Error("nextDot edge cases")
+	}
+	if regLabel("shop-x.com.vn") != "shop-x" || regLabel("localhost") != "localhost" || regLabel(".com") != ".com" {
+		t.Error("regLabel edge cases")
+	}
+	if isASCII("héllo") || !isASCII("hello") {
+		t.Error("isASCII")
+	}
+	var s wordSet
+	s.add(1)
+	s.add(70)
+	if s.count() != 2 {
+		t.Errorf("wordSet.count = %d", s.count())
+	}
+}
+
+// FuzzIsIPHost: không panic, và kết quả nhất quán với net.ParseIP cho chuỗi có dấu ":".
+func FuzzIsIPHost(f *testing.F) {
+	for _, s := range []string{"", "1.2.3.4", "::1", "0x", "0xff", "12345678", "a.b", "1.2.3.", ":"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, h string) {
+		got := IsIPHost(h)
+		if strings.Contains(h, ":") && got != (net.ParseIP(h) != nil) {
+			t.Fatalf("IsIPHost(%q) = %v disagrees with net.ParseIP", h, got)
+		}
+	})
 }

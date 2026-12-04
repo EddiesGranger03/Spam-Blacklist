@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode"
 
 	"golang.org/x/net/idna"
 )
@@ -318,5 +319,60 @@ func TestExtraConfusables(t *testing.T) {
 		if f := d.CheckHost(host(t, tc.host)); f.Of != tc.of || f.Reason != tc.reason {
 			t.Errorf("%s: got %+v, want %s %s", tc.host, f, tc.of, tc.reason)
 		}
+	}
+}
+
+// TestProtectedVariants phủ Protected (kể cả host không có eTLD+1) và ProtectedRegistrable.
+func TestProtectedVariants(t *testing.T) {
+	d := detector(t)
+
+	tests := []struct {
+		name string
+		f    func(string) bool
+		in   string
+		want bool
+	}{
+		{"subdomain of protected", d.Protected, "mail.google.com", true},
+		{"bare suffix has no etld1", d.Protected, "com", false},
+		{"empty host", d.Protected, "", false},
+		{"registrable protected", d.ProtectedRegistrable, "google.com", true},
+		{"registrable takes no subdomain", d.ProtectedRegistrable, "mail.google.com", false},
+		{"registrable unknown", d.ProtectedRegistrable, "khong-co-that.example", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.f(tt.in); got != tt.want {
+				t.Fatalf("%s(%q) = %v, want %v", tt.name, tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestUnicode kiểm tra giải mã punycode trong host, giữ nguyên path/query.
+func TestUnicode(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"example.com/x", ""},
+		{"xn--gmil-63d.com/login?a=1", "gmаil.com/login?a=1"},
+		{"a.xn--gmil-63d.com", "a.gmаil.com"},
+		{"xn--invalid-!!.com", ""}, // không giải mã được thì giữ nguyên -> rỗng
+		{"example.com/xn--path", ""},
+	}
+	for _, tt := range tests {
+		if got := Unicode(tt.in); got != tt.want {
+			t.Errorf("Unicode(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// TestScriptOf phủ các nhánh: bảng commonOther, bảng unicode.Scripts và rune không xác định.
+func TestScriptOf(t *testing.T) {
+	if scriptOf('а') != unicode.Cyrillic {
+		t.Error("Cyrillic a")
+	}
+	if scriptOf('ᚠ') != unicode.Runic {
+		t.Error("Runic fehu")
+	}
+	if scriptOf(0x10FFFF) != nil {
+		t.Error("noncharacter must have no script")
 	}
 }
