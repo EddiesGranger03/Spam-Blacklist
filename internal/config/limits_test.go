@@ -52,3 +52,158 @@ func TestLoadAcceptsValidNumbers(t *testing.T) {
 		t.Fatalf("giá trị đọc sai: %+v", c)
 	}
 }
+
+// Giá trị config sai miền phải bị từ chối với thông báo nêu tên biến.
+func TestLoadRejectsOutOfRangeValues(t *testing.T) {
+	cases := []struct{ name, value string }{
+		{"PG_MAX_CONNS", "1001"},
+		{"URL_REVIEW_SAMPLE_RATE", "1.5"},
+		{"URL_REVIEW_SAMPLE_RATE", "-0.1"},
+		{"URL_REVIEW_SAMPLE_RATE", "NaN"},
+		{"URL_REVIEW_MAX_PENDING", "0"},
+		{"AI_MAX_BATCH", "0"},
+		{"AI_MAX_BODY_BYTES", "-1"},
+		{"AI_WRITE_WORKERS", "33"},
+		{"AI_PG_MAX_CONNS", "-1"},
+		{"CHECK_BATCH_WORKERS", "100001"},
+		{"FILTER_FP_BITS", "12"},
+		{"AUDIT_CHAIN_SHARDS", "65"},
+		{"DATA_KEY_VERSION", "0"},
+		{"DATA_KEY_VERSION", "32768"},
+		{"REQUEST_LOG_RETENTION_DAYS", "91"},
+		{"REQUEST_LOG_PG_MAX_CONNS", "0"},
+		{"REQUEST_LOG_BUFFER", "0"},
+		{"REQUEST_LOG_SPOOL_MAX_MB", "-1"},
+		{"AI_TRANSPORT", "grpc"},
+		{"APP_ENV", "staging"},
+		{"METRICS_TOKEN", "short"},
+		{"TRUSTED_PROXIES", "not-an-ip"},
+		{"DATA_KEY_V0", "x"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name+"="+c.value, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv(c.name, c.value)
+
+			_, err := Load()
+			want := strings.TrimSuffix(c.name, "_V0")
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s=%s phải bị từ chối nêu %s, nhận: %v", c.name, c.value, want, err)
+			}
+		})
+	}
+}
+
+// Kafka: tính năng cần Kafka mà thiếu broker, transport kafka thiếu key id, production thiếu SASL/TLS đều lỗi.
+func TestLoadKafkaRules(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"request log không broker", map[string]string{"REQUEST_LOG_ENABLED": "true"}},
+		{"ai kafka thiếu key id", map[string]string{"AI_TRANSPORT": "kafka", "KAFKA_BROKERS": "k:9092"}},
+		{"ai kafka không broker", map[string]string{"AI_TRANSPORT": "kafka", "AI_KAFKA_API_KEY_ID": "1"}},
+		{"production thiếu TLS", map[string]string{"APP_ENV": "production", "KAFKA_BROKERS": "k:9092", "KAFKA_SASL_MECHANISM": "plain"}},
+		{"production thiếu SASL", map[string]string{"APP_ENV": "production", "KAFKA_BROKERS": "k:9092", "KAFKA_TLS": "true"}},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			setRequiredEnv(t)
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+
+			if _, err := Load(); err == nil {
+				t.Fatal("phải lỗi")
+			}
+		})
+	}
+
+	t.Run("broker có khoảng trắng và phần tử rỗng", func(t *testing.T) {
+		setRequiredEnv(t)
+		t.Setenv("KAFKA_BROKERS", " a:1 , ,b:2,")
+		c, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.KafkaBrokers) != 2 || c.KafkaBrokers[0] != "a:1" || c.KafkaBrokers[1] != "b:2" {
+			t.Fatalf("KafkaBrokers = %q", c.KafkaBrokers)
+		}
+	})
+}
+
+// AUTH_DISABLED chỉ hợp lệ khi HTTP_ADDR là loopback.
+func TestLoadAuthDisabledRequiresLoopback(t *testing.T) {
+	for addr, ok := range map[string]bool{
+		"127.0.0.1:8080": true, "localhost:1": true, "[::1]:80": true,
+		"0.0.0.0:8080": false, ":8080": false, "10.0.0.1:80": false, "garbage": false,
+	} {
+		t.Run(addr, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("AUTH_DISABLED", "true")
+			t.Setenv("HTTP_ADDR", addr)
+
+			if _, err := Load(); (err == nil) != ok {
+				t.Fatalf("HTTP_ADDR=%s: err=%v, muốn ok=%v", addr, err, ok)
+			}
+		})
+	}
+}
+
+// Giá trị không parse được bị âm thầm thay bằng mặc định (ghi nhận hành vi). Với DATA_KEY_VERSION hành vi này nguy hiểm:
+// gõ nhầm "2a" khiến dữ liệu mới bị gắn version 1.
+func TestLoadUnparsableValuesFallBackSilently(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("DATA_KEY_VERSION", "2a")
+	t.Setenv("PG_MAX_CONNS", "abc")
+	t.Setenv("COOKIE_SECURE", "yes")
+	t.Setenv("CACHE_TTL", "10")
+	t.Setenv("URL_REVIEW_SAMPLE_RATE", "x")
+
+	c, err := Load()
+	if err != nil {
+		t.Logf("Load từ chối giá trị hỏng: %v", err)
+		return
+	}
+
+	if c.DataKeyVersion == 1 && c.PGMaxConns == 32 && !c.CookieSecure {
+		t.Log("GHI NHẬN (config.go:551-591): getenvInt/Bool/Float/Duration bỏ qua giá trị sai và dùng mặc định, " +
+			"không báo lỗi khởi động (DATA_KEY_VERSION=2a -> 1, COOKIE_SECURE=yes -> false)")
+	}
+}
+
+// AILimits/BatchWorkers áp mặc định khi trường trống và kẹp trần.
+func TestAILimitsAndBatchWorkersDefaults(t *testing.T) {
+	b, body, w := Config{}.AILimits()
+	if b != defaultAIMaxBatch || body != defaultAIMaxBodyBytes || w != defaultAIWriteWorkers {
+		t.Fatalf("mặc định sai: %d %d %d", b, body, w)
+	}
+
+	b, _, w = Config{AIMaxBatch: maxAIMaxBatch + 1, AIWriteWorkers: 1000}.AILimits()
+	if b != maxAIMaxBatch || w != maxAIWriteWorkers {
+		t.Fatalf("phải kẹp trần: %d %d", b, w)
+	}
+
+	if (Config{}).BatchWorkers() < 16 || (Config{CheckBatchWorkers: 3}).BatchWorkers() != 3 {
+		t.Fatal("BatchWorkers sai")
+	}
+}
+
+// DSN có sslmode trùng lặp: URL lấy giá trị đầu, dạng key=value lấy giá trị cuối (giống libpq).
+func TestDBTLSEnforcedDuplicates(t *testing.T) {
+	cases := map[string]bool{
+		"postgres://h/db?sslmode=disable&sslmode=require": false,
+		"host=h sslmode=require sslmode=disable":          false,
+		"host=h sslmode=disable sslmode=verify-full":      true,
+		"postgres://h/db?sslmode=REQUIRE":                 false,
+		"postgres://h/db":                                 false,
+		"%%%://bad":                                       false,
+	}
+	for dsn, want := range cases {
+		if got := dbTLSEnforced(dsn); got != want {
+			t.Fatalf("dbTLSEnforced(%q) = %v, want %v", dsn, got, want)
+		}
+	}
+}

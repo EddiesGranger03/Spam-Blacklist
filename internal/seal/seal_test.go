@@ -258,3 +258,165 @@ func TestBlindIndexDoesNotDependOnDataKey(t *testing.T) {
 		t.Fatal("blind index không được đổi khi chỉ xoay DATA_KEY")
 	}
 }
+
+// Open/OpenVersion với blob rỗng, quá ngắn, đúng bằng nonce+tag, hoặc nil không được panic và phải báo lỗi.
+func TestOpenShortAndEmptyBlobs(t *testing.T) {
+	s := newTest(t)
+
+	for _, b := range [][]byte{nil, {}, make([]byte, 11), make([]byte, 27), make([]byte, 28), make([]byte, 64)} {
+		if _, err := s.Open(b, AADValue); err == nil {
+			t.Fatalf("blob %d byte phải bị từ chối", len(b))
+		}
+
+		if _, err := s.OpenVersion(1, b, AADValue); err == nil {
+			t.Fatalf("OpenVersion blob %d byte phải bị từ chối", len(b))
+		}
+	}
+}
+
+// Seal bản rõ rỗng và bản rõ lớn vẫn round-trip; hai lần Seal cùng bản rõ cho ciphertext khác nhau (nonce ngẫu nhiên).
+func TestSealEmptyLargeAndNonceUniqueness(t *testing.T) {
+	s := newTest(t)
+
+	for _, pt := range []string{"", strings.Repeat("x", 1<<20), "số-điện-thoại-🔒"} {
+		a, err := s.Seal(pt, AADNote)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		b, _ := s.Seal(pt, AADNote)
+		if bytes.Equal(a, b) || bytes.Equal(a[:12], b[:12]) {
+			t.Fatal("nonce/ciphertext không được lặp lại")
+		}
+
+		got, err := s.Open(a, AADNote)
+		if err != nil || got != pt {
+			t.Fatalf("round-trip hỏng: %v", err)
+		}
+
+		if _, err := s.Open(a, ""); err == nil {
+			t.Fatal("AAD rỗng phải không mở được dữ liệu seal với AAD note")
+		}
+	}
+}
+
+// Seal/Open đồng thời an toàn (chạy với -race).
+func TestSealConcurrent(t *testing.T) {
+	s := newTest(t)
+	done := make(chan error, 32)
+
+	for i := 0; i < 32; i++ {
+		go func() {
+			for j := 0; j < 50; j++ {
+				b, err := s.Seal("0901234567", AADValue)
+				if err == nil {
+					_, err = s.Open(b, AADValue)
+				}
+				if err != nil {
+					done <- err
+					return
+				}
+				_ = s.Blind("phone", "exact", "0901234567")
+			}
+			done <- nil
+		}()
+	}
+
+	for i := 0; i < 32; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Blind có tiền tố độ dài: dời ranh giới giữa các trường không được cho cùng index.
+func TestBlindFieldBoundaries(t *testing.T) {
+	s := newTest(t)
+
+	if bytes.Equal(s.Blind("ab", "c", "d"), s.Blind("a", "bc", "d")) {
+		t.Fatal("dời ranh giới trường phải cho index khác")
+	}
+
+	if bytes.Equal(s.Blind("", "", ""), s.Blind("", "", "\x00")) {
+		t.Fatal("chuỗi rỗng và \x00 phải khác nhau")
+	}
+}
+
+// Hasher khớp Blind + Hash64; FilterDomain ổn định, khác 0, đổi khi đổi pepper, không phụ thuộc DATA_KEY.
+func TestHasherAndFilterDomain(t *testing.T) {
+	s := newTest(t)
+
+	h, b := s.Hasher()("phone", "exact", "0901234567")
+	want := s.Blind("phone", "exact", "0901234567")
+	if !bytes.Equal(b, want) || h != Hash64(want) {
+		t.Fatal("Hasher phải trả đúng Blind và Hash64")
+	}
+
+	d := s.FilterDomain()
+	if d == 0 || d != s.FilterDomain() {
+		t.Fatal("FilterDomain phải khác 0 và ổn định")
+	}
+
+	other, err := New(testKey, testPepper+"-2", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.FilterDomain() == d {
+		t.Fatal("pepper khác phải cho FilterDomain khác")
+	}
+
+	sameP, err := New(testKey+"-2", testPepper, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sameP.FilterDomain() != d {
+		t.Fatal("FilterDomain không được phụ thuộc DATA_KEY")
+	}
+}
+
+// Version/Versions/HasVersion phản ánh đúng khóa đã cấu hình; Versions trả bản sao sắp xếp.
+func TestVersionsAccessors(t *testing.T) {
+	s := newRotated(t, testKey, 3, map[int16]string{1: testKey + "-v1", 2: testKey + "-v2"})
+
+	if s.Version() != 3 || !s.HasVersion(1) || s.HasVersion(4) || s.HasVersion(0) {
+		t.Fatal("accessor version sai")
+	}
+
+	v := s.Versions()
+	if len(v) != 3 || v[0] != 1 || v[2] != 3 {
+		t.Fatalf("Versions = %v", v)
+	}
+
+	v[0] = 99
+	if s.Versions()[0] != 1 {
+		t.Fatal("Versions phải trả bản sao")
+	}
+}
+
+// Biên độ dài secret: đúng 32 ký tự được chấp nhận, 31 bị từ chối; version 0/âm bị từ chối.
+func TestNewSecretLengthBoundary(t *testing.T) {
+	k32, p32 := strings.Repeat("k", 32), strings.Repeat("p", 32)
+
+	if _, err := New(k32, p32, 1); err != nil {
+		t.Fatalf("32 ký tự phải hợp lệ: %v", err)
+	}
+
+	for _, c := range []struct {
+		k, p string
+		v    int16
+	}{{k32[:31], p32, 1}, {k32, p32[:31], 1}, {k32, p32, 0}, {k32, p32, -1}, {"", "", 1}} {
+		if _, err := New(c.k, c.p, c.v); err == nil {
+			t.Fatalf("New(len %d, len %d, %d) phải lỗi", len(c.k), len(c.p), c.v)
+		}
+	}
+}
+
+// Mask với chuỗi đúng 6 và 7 rune (biên), và unicode nhiều byte.
+func TestMaskBoundaries(t *testing.T) {
+	cases := map[string]string{"123456": "1***", "1234567": "123***67", "ầầầầầầầ": "ầầầ***ầầ", "a": "a***"}
+	for in, want := range cases {
+		if got := Mask(in); got != want {
+			t.Fatalf("Mask(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

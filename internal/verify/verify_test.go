@@ -2,6 +2,7 @@ package verify
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -197,5 +198,183 @@ func TestDedupeSampleCapsAndDedupes(t *testing.T) {
 
 	if got := dedupeSample([]int64{2, 2}, 10); len(got) != 1 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// errWorld bọc fakeWorld để tiêm lỗi ở từng bước và đổi trạng thái Ready.
+type errWorld struct {
+	*fakeWorld
+	notReady  bool
+	sampleErr error
+	syncErr   error
+	recheckN  int // lần gọi ActiveBlacklistVersions thứ mấy thì lỗi (0 = không lỗi)
+	calls     int
+}
+
+func (e *errWorld) Ready() bool { return !e.notReady }
+
+func (e *errWorld) SampleActiveBlacklistHashes(ctx context.Context, n int) ([]int64, error) {
+	if e.sampleErr != nil {
+		return nil, e.sampleErr
+	}
+	return e.fakeWorld.SampleActiveBlacklistHashes(ctx, n)
+}
+
+func (e *errWorld) SyncNow(ctx context.Context) error {
+	if e.syncErr != nil {
+		return e.syncErr
+	}
+	return e.fakeWorld.SyncNow(ctx)
+}
+
+func (e *errWorld) ActiveBlacklistVersions(ctx context.Context, hs []int64) (map[int64]string, error) {
+	e.calls++
+	if e.calls == e.recheckN {
+		return nil, errors.New("pg down")
+	}
+	return e.fakeWorld.ActiveBlacklistVersions(ctx, hs)
+}
+
+func lostWorld() *errWorld {
+	w := newWorld()
+	w.add(7, false)
+	w.lost[7] = struct{}{}
+	return &errWorld{fakeWorld: w}
+}
+
+// Mỗi bước lỗi (sample, sync, recheck R1/R2) phải trả lỗi có ngữ cảnh, ghi LastErr, và không báo âm tính giả.
+func TestRunOnceErrorPaths(t *testing.T) {
+	cases := map[string]func(*errWorld){
+		"sample":   func(e *errWorld) { e.sampleErr = errors.New("pg down") },
+		"sync":     func(e *errWorld) { e.syncErr = errors.New("redis down") },
+		"recheck1": func(e *errWorld) { e.recheckN = 1 },
+		"recheck2": func(e *errWorld) { e.recheckN = 2 },
+	}
+
+	for name, mut := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := lostWorld()
+			mut(e)
+			v := New(e, e, e, Config{}, quiet())
+
+			fns, err := v.RunOnce(context.Background())
+			if err == nil || len(fns) != 0 {
+				t.Fatalf("fns=%v err=%v", fns, err)
+			}
+
+			st := v.Status()
+			if st.LastErr == "" || st.FalseNegatives != 0 {
+				t.Fatalf("status = %+v", st)
+			}
+
+			if w := v.Warning(time.Now()); !strings.Contains(w, "verification failing") {
+				t.Fatalf("Warning = %q", w)
+			}
+
+			// Lần sau thành công thì LastErr được xóa.
+			e.sampleErr, e.syncErr, e.recheckN = nil, nil, 0
+			delete(e.lost, 7)
+			e.unsynced[7] = struct{}{}
+			if _, err := v.RunOnce(context.Background()); err != nil || v.Status().LastErr != "" {
+				t.Fatalf("lần chạy tốt phải xóa LastErr: %v %+v", err, v.Status())
+			}
+		})
+	}
+}
+
+// Filter chưa sẵn sàng: không lấy mẫu, không cập nhật trạng thái.
+func TestRunOnceSkipsWhenNotReady(t *testing.T) {
+	e := lostWorld()
+	e.notReady = true
+	e.sampleErr = errors.New("không được gọi")
+	v := New(e, e, e, Config{}, quiet())
+
+	if fns, err := v.RunOnce(context.Background()); err != nil || fns != nil || !v.Status().LastRun.IsZero() {
+		t.Fatalf("fns=%v err=%v st=%+v", fns, err, v.Status())
+	}
+}
+
+// Âm tính giả: OnFalseNegative được gọi một lần với số lượng đúng; Warning hết hạn sau WarnFor.
+func TestOnFalseNegativeAndWarningExpiry(t *testing.T) {
+	e := lostWorld()
+	var got []int
+	v := New(e, e, e, Config{WarnFor: time.Minute, OnFalseNegative: func(_ context.Context, n int) { got = append(got, n) }}, quiet())
+
+	fns, err := v.RunOnce(context.Background())
+	if err != nil || len(fns) != 1 || len(got) != 1 || got[0] != 1 {
+		t.Fatalf("fns=%v err=%v got=%v", fns, err, got)
+	}
+
+	st := v.Status()
+	if st.LastFNHash != "0000000000000007" || st.FalseNegatives != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+
+	if w := v.Warning(st.LastFN.Add(30 * time.Second)); !strings.Contains(w, "false negatives") {
+		t.Fatalf("Warning trong WarnFor = %q", w)
+	}
+
+	if w := v.Warning(st.LastFN.Add(2 * time.Minute)); w != "" {
+		t.Fatalf("Warning sau WarnFor phải rỗng, nhận %q", w)
+	}
+}
+
+// Run: Interval <= 0 trả ngay; Interval > 0 chạy định kỳ và dừng khi ctx hủy (không rò goroutine).
+func TestRunLoop(t *testing.T) {
+	e := lostWorld()
+	v := New(e, e, e, Config{}, quiet())
+
+	done := make(chan struct{})
+	go func() { v.Run(context.Background()); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Interval=0 phải trả ngay")
+	}
+
+	healed := make(chan uint64, 100)
+	v = New(e, e, e, Config{Interval: 5 * time.Millisecond, Heal: func(h uint64) { healed <- h }}, quiet())
+	ctx, cancel := context.WithCancel(context.Background())
+	done = make(chan struct{})
+	go func() { v.Run(ctx); close(done) }()
+
+	select {
+	case h := <-healed:
+		if h != 7 {
+			t.Fatalf("heal hash = %d", h)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run không chạy RunOnce định kỳ")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run phải dừng khi ctx hủy")
+	}
+}
+
+// Status đọc đồng thời với RunOnce không race (chạy với -race).
+func TestStatusConcurrentWithRunOnce(t *testing.T) {
+	w := lostWorld().fakeWorld
+	v := New(w, w, w, Config{}, quiet())
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func() { defer wg.Done(); _, _ = v.RunOnce(context.Background()) }()
+		go func() { defer wg.Done(); _ = v.Warning(time.Now()) }()
+	}
+	wg.Wait()
+}
+
+// dedupeSample với n <= 0 và đầu vào rỗng.
+func TestDedupeSampleEdges(t *testing.T) {
+	if got := dedupeSample(nil, 10); len(got) != 0 {
+		t.Fatalf("nil -> %v", got)
+	}
+	if got := dedupeSample([]int64{1, 1, 2}, 0); len(got) != 0 {
+		t.Fatalf("n=0 -> %v", got)
 	}
 }

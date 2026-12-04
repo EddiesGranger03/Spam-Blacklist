@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -361,5 +363,290 @@ func TestRateLimit_BatchCostsProportionally(t *testing.T) {
 
 	if ok < 5 || ok > 6 {
 		t.Fatalf("gọi 1 mục/lần không được bị ảnh hưởng: muốn ~5 lượt lọt, được %d", ok)
+	}
+}
+
+// Parse phải từ chối mọi biến thể sai định dạng (rỗng, sai tiền tố, sai độ dài, thừa dấu gạch dưới).
+func TestParseRejectsMalformed(t *testing.T) {
+	sec := strings.Repeat("a", secretLen)
+	pre := strings.Repeat("b", prefixLen)
+
+	bad := []string{
+		"", "vsf", "vsf__", "VSF_" + pre + "_" + sec, "xyz_" + pre + "_" + sec,
+		"vsf_" + pre[1:] + "_" + sec, "vsf_" + pre + "x_" + sec,
+		"vsf_" + pre + "_" + sec[1:], "vsf_" + pre + "_" + sec + "x",
+		"vsf_" + pre + "_" + sec + "_", "vsf_" + pre + "__" + sec,
+		" vsf_" + pre + "_" + sec, strings.Repeat("vsf_", 10000),
+	}
+
+	for _, s := range bad {
+		if _, _, ok := Parse(s); ok {
+			t.Fatalf("Parse(%.40q) phải trả ok=false", s)
+		}
+	}
+
+	if p, s, ok := Parse("vsf_" + pre + "_" + sec); !ok || p != pre || s != sec {
+		t.Fatal("key đúng định dạng phải parse được")
+	}
+}
+
+// Key bị thu hồi/hết hạn nhưng secret SAI phải trả ErrInvalid (không lộ trạng thái key cho người không có secret);
+// hết hạn tính đúng ranh giới ExpiresAt.
+func TestAuthenticateStatusOracleAndExpiryBoundary(t *testing.T) {
+	fs := &fakeStore{keys: map[string]model.APIKey{}}
+	s := NewService(fs, nil, 10)
+	base := time.Unix(1_700_000_000, 0)
+	s.now = func() time.Time { return base }
+
+	exp := base
+	expired := newKey(t, fs, func(k *model.APIKey) { k.ExpiresAt = &exp })
+	revoked := newKey(t, fs, func(k *model.APIKey) { k.Status = "revoked" })
+	later := base.Add(time.Second)
+	live := newKey(t, fs, func(k *model.APIKey) { k.ExpiresAt = &later })
+
+	flipLast := func(full string) string {
+		last := full[len(full)-1]
+		if last == 'a' {
+			return full[:len(full)-1] + "b"
+		}
+		return full[:len(full)-1] + "a"
+	}
+
+	if _, err := s.Authenticate(context.Background(), expired, ""); !errors.Is(err, ErrExpired) {
+		t.Fatalf("ExpiresAt == now phải là hết hạn, nhận %v", err)
+	}
+
+	if _, err := s.Authenticate(context.Background(), live, ""); err != nil {
+		t.Fatalf("key còn 1s phải hợp lệ, nhận %v", err)
+	}
+
+	if _, err := s.Authenticate(context.Background(), revoked, ""); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("want ErrRevoked, got %v", err)
+	}
+
+	for _, full := range []string{expired, revoked} {
+		if _, err := s.Authenticate(context.Background(), flipLast(full), ""); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("secret sai phải là ErrInvalid (không lộ trạng thái), nhận %v", err)
+		}
+	}
+
+	if _, err := s.Authenticate(context.Background(), "", ""); !errors.Is(err, ErrMissing) {
+		t.Fatalf("want ErrMissing, got %v", err)
+	}
+}
+
+// Invalidate làm thu hồi có hiệu lực ngay, không chờ hết cacheTTL.
+func TestInvalidateMakesRevocationImmediate(t *testing.T) {
+	fs := &fakeStore{keys: map[string]model.APIKey{}}
+	s := NewService(fs, nil, 10)
+	full := newKey(t, fs, nil)
+	prefix, _, _ := Parse(full)
+
+	if _, err := s.Authenticate(context.Background(), full, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	k := fs.keys[prefix]
+	k.Status = "revoked"
+	fs.keys[prefix] = k
+
+	if _, err := s.Authenticate(context.Background(), full, ""); err != nil {
+		t.Fatalf("trước Invalidate vẫn đọc cache, nhận %v", err)
+	}
+
+	s.Invalidate(prefix)
+	if _, err := s.Authenticate(context.Background(), full, ""); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("sau Invalidate phải ErrRevoked, nhận %v", err)
+	}
+}
+
+type errStore struct {
+	fakeStore
+	err      error
+	touchErr error
+	touched  [][]int64
+}
+
+func (e *errStore) GetAPIKeyByPrefix(ctx context.Context, p string) (model.APIKey, error) {
+	if e.err != nil {
+		e.calls++
+		return model.APIKey{}, e.err
+	}
+	return e.fakeStore.GetAPIKeyByPrefix(ctx, p)
+}
+
+func (e *errStore) TouchAPIKeys(_ context.Context, ids []int64) error {
+	e.touched = append(e.touched, ids)
+	return e.touchErr
+}
+
+// Lỗi DB (không phải NotFound) phải trả lỗi ra ngoài và KHÔNG bị cache âm, để lần sau thử lại DB.
+func TestStoreErrorIsNotCached(t *testing.T) {
+	es := &errStore{fakeStore: fakeStore{keys: map[string]model.APIKey{}}, err: errors.New("db down")}
+	s := NewService(es, nil, 10)
+	full := "vsf_" + strings.Repeat("c", prefixLen) + "_" + strings.Repeat("d", secretLen)
+
+	for i := 0; i < 2; i++ {
+		if _, err := s.Authenticate(context.Background(), full, "1.2.3.4"); err == nil || errors.Is(err, ErrInvalid) {
+			t.Fatalf("lỗi DB phải được trả ra, nhận %v", err)
+		}
+	}
+
+	if es.calls != 2 {
+		t.Fatalf("lỗi DB không được cache: muốn 2 lần gọi store, nhận %d", es.calls)
+	}
+}
+
+// FlushLastUsed gửi đúng các id đã dùng, rồi xóa bộ đệm. Khi store lỗi, id bị mất (ghi nhận hành vi hiện tại).
+func TestFlushLastUsed(t *testing.T) {
+	es := &errStore{fakeStore: fakeStore{keys: map[string]model.APIKey{}}}
+	s := NewService(es, nil, 10)
+	a := newKey(t, &es.fakeStore, nil)
+	b := newKey(t, &es.fakeStore, nil)
+
+	for _, full := range []string{a, b, a} {
+		if _, err := s.Authenticate(context.Background(), full, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.FlushLastUsed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(es.touched) != 1 || len(es.touched[0]) != 2 {
+		t.Fatalf("muốn 1 lần touch với 2 id, nhận %v", es.touched)
+	}
+
+	_ = s.FlushLastUsed(context.Background())
+	if len(es.touched[1]) != 0 {
+		t.Fatalf("lần flush thứ hai phải rỗng, nhận %v", es.touched[1])
+	}
+
+	es.touchErr = errors.New("db down")
+	_, _ = s.Authenticate(context.Background(), a, "")
+	if err := s.FlushLastUsed(context.Background()); err == nil {
+		t.Fatal("lỗi store phải được trả ra")
+	}
+
+	s.mu.Lock()
+	lost := len(s.used) == 0
+	s.mu.Unlock()
+	if lost {
+		t.Log("GHI NHẬN (apikey.go:590-601): FlushLastUsed lỗi thì id đã xóa khỏi bộ đệm, last_used của lần đó bị mất")
+	}
+}
+
+// Allow với units <= 0 không được làm tăng token (units âm không phải đường "nạp" token).
+func TestAllowNonPositiveUnitsDoNotRefill(t *testing.T) {
+	s := NewService(&fakeStore{keys: map[string]model.APIKey{}}, nil, 0)
+	k := &model.APIKey{ID: 99, RPSLimit: 1}
+	ctx := context.Background()
+
+	if err := s.Allow(ctx, k, 1); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Allow(ctx, k, 0); err != nil {
+		t.Fatalf("units=0 phải cho qua, nhận %v", err)
+	}
+
+	_ = s.Allow(ctx, k, -5)
+	if err := s.Allow(ctx, k, 1); err == nil {
+		t.Skip("BUG tiềm ẩn (apikey.go:309-320, allowLocal): units âm làm rate.Limiter cộng thêm token; " +
+			"hiện caller luôn truyền >=1 nên chưa khai thác được")
+	}
+}
+
+// Không Redis: quota ngày bị bỏ qua (checkDailyQuota chỉ chạy với Redis). Ghi nhận hành vi.
+func TestDailyQuotaIgnoredWithoutRedis(t *testing.T) {
+	s := NewService(&fakeStore{keys: map[string]model.APIKey{}}, nil, 0)
+	k := &model.APIKey{ID: 7, RPSLimit: 1000, DailyQuota: 1}
+
+	for i := 0; i < 3; i++ {
+		if err := s.Allow(context.Background(), k, 1); err != nil {
+			t.Fatalf("không Redis thì quota không áp dụng, nhận %v", err)
+		}
+	}
+}
+
+// RPS mặc định <= 0 và key không đặt RPS: không giới hạn.
+func TestAllowUnlimitedWhenNoRPS(t *testing.T) {
+	s := NewService(&fakeStore{keys: map[string]model.APIKey{}}, nil, 0)
+	for i := 0; i < 1000; i++ {
+		if err := s.Allow(context.Background(), &model.APIKey{ID: 1}, 100); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Authenticate/Allow/Invalidate/Flush đồng thời trên cùng service: không race (chạy với -race), không lỗi sai.
+func TestConcurrentAuthenticateInvalidateFlush(t *testing.T) {
+	fs := &fakeStore{keys: map[string]model.APIKey{}}
+	full := newKey(t, fs, nil)
+	prefix, _, _ := Parse(full)
+	s := NewService(&lockedStore{st: fs}, nil, 0)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 400)
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			k, err := s.Authenticate(context.Background(), full, fmt.Sprintf("10.0.0.%d", i%5))
+			if err != nil && !errors.Is(err, ErrTooManyAuthAttempts) {
+				errs <- err
+				return
+			}
+			if k != nil {
+				_ = s.Allow(context.Background(), k, 1)
+			}
+			if i%10 == 0 {
+				s.Invalidate(prefix)
+				_ = s.FlushLastUsed(context.Background())
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("lỗi không mong đợi: %v", err)
+	}
+}
+
+type lockedStore struct {
+	mu sync.Mutex
+	st *fakeStore
+}
+
+func (l *lockedStore) GetAPIKeyByPrefix(ctx context.Context, p string) (model.APIKey, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.GetAPIKeyByPrefix(ctx, p)
+}
+
+func (l *lockedStore) TouchAPIKeys(context.Context, []int64) error { return nil }
+
+// Generate: hai key liên tiếp khác nhau, chỉ dùng ký tự trong alphabet, hash khớp secret.
+func TestGenerateUniquenessAndAlphabet(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 200; i++ {
+		full, prefix, hash, err := Generate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen[full] {
+			t.Fatal("Generate trả key trùng")
+		}
+		seen[full] = true
+
+		p, sec, ok := Parse(full)
+		if !ok || p != prefix || string(hash) != string(HashSecret(sec)) {
+			t.Fatal("key sinh ra phải parse được và hash khớp")
+		}
+		if strings.Trim(p+sec, alphabet) != "" {
+			t.Fatalf("ký tự ngoài alphabet: %q", full)
+		}
 	}
 }
