@@ -246,3 +246,215 @@ func TestExternalIDStableAndDistinct(t *testing.T) {
 		t.Fatalf("external id: %s", a)
 	}
 }
+
+// admin.login: 303 sau POST rồi đọc CSRF token từ /admin/entries; các nhánh lỗi báo rõ.
+func TestAdminLogin(t *testing.T) {
+	var loginCode atomic.Int32
+	loginCode.Store(http.StatusSeeOther)
+
+	csrfPage := `<body hx-headers='{"X-CSRF-Token":"tok-abc"}'>`
+	var page atomic.Value
+	page.Store(csrfPage)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/login":
+			if r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || r.PostFormValue("email") != "a@b.test" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+
+			http.SetCookie(w, &http.Cookie{Name: "vsf_session", Value: "s1", Path: "/"})
+			w.Header().Set("Location", "/admin/entries")
+			w.WriteHeader(int(loginCode.Load()))
+		case r.URL.Path == "/admin/entries":
+			if c, err := r.Cookie("vsf_session"); err != nil || c.Value != "s1" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+
+			_, _ = w.Write([]byte(page.Load().(string)))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	a := newAdmin(srv.URL + "/")
+	if err := a.login("a@b.test", "pw"); err != nil || a.csrf != "tok-abc" {
+		t.Fatalf("login: err=%v csrf=%q", err, a.csrf)
+	}
+
+	page.Store("<body>no token</body>")
+
+	if err := newAdmin(srv.URL).login("a@b.test", "pw"); err == nil || !strings.Contains(err.Error(), "CSRF") {
+		t.Errorf("missing CSRF token: %v", err)
+	}
+
+	loginCode.Store(http.StatusOK) // sai mật khẩu: trang login vẽ lại với 200
+
+	if err := newAdmin(srv.URL).login("a@b.test", "pw"); err == nil || !strings.Contains(err.Error(), "login failed") {
+		t.Errorf("wrong password: %v", err)
+	}
+
+	srv.Close()
+
+	if err := newAdmin(srv.URL).login("a@b.test", "pw"); err == nil {
+		t.Error("server down must be an error")
+	}
+}
+
+func TestCheckURLAndWaitChecked(t *testing.T) {
+	var calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "vsf_k" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+
+		switch r.URL.Query().Get("value") {
+		case "https://bad.test/":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"x"}`))
+		case "https://junk.test/":
+			_, _ = w.Write([]byte(`not json`))
+		default:
+			// Lần thứ 3 trở đi mới thấy bị chặn (mô phỏng lan truyền giữa các server).
+			_, _ = fmt.Fprintf(w, `{"blacklisted":%v}`, calls.Add(1) >= 3)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	hc := srv.Client()
+
+	if res, err := checkURL(ctx, hc, srv.URL+"/", "vsf_k", "https://slow.test/"); err != nil || res.Blacklisted {
+		t.Fatalf("first check: %+v %v", res, err)
+	}
+
+	if _, err := checkURL(ctx, hc, srv.URL, "vsf_k", "https://bad.test/"); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Errorf("non-200: %v", err)
+	}
+
+	if _, err := checkURL(ctx, hc, srv.URL, "vsf_k", "https://junk.test/"); err == nil {
+		t.Error("invalid JSON must be an error")
+	}
+
+	if _, err := checkURL(ctx, hc, srv.URL, "wrong", "https://x.test/"); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Errorf("bad key: %v", err)
+	}
+
+	res, _, err := waitChecked(ctx, hc, srv.URL, "vsf_k", "https://slow.test/", 5*time.Second, func(r checkResult) bool { return r.Blacklisted })
+	if err != nil || !res.Blacklisted {
+		t.Fatalf("waitChecked: %+v %v", res, err)
+	}
+
+	// Hết hạn chờ thì trả kết quả cuối, không lỗi.
+	res, _, err = waitChecked(ctx, hc, srv.URL, "vsf_k", "https://slow.test/", 0, func(checkResult) bool { return false })
+	if err != nil {
+		t.Fatalf("waitChecked timeout: %+v %v", res, err)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+
+	if _, _, err := waitChecked(cctx, hc, srv.URL, "vsf_k", "https://slow.test/", time.Hour, func(checkResult) bool { return false }); err == nil {
+		t.Error("canceled ctx must stop waitChecked")
+	}
+}
+
+// Lỗi mạng chứa URL có key thì key phải được che.
+func TestCheckURLNetworkErrorRedactsKey(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	srv.Close()
+
+	key := "vsf_aaaaaaaa_" + strings.Repeat("b", 32)
+	_, err := checkURL(context.Background(), http.DefaultClient, srv.URL, key, "https://"+key+".test/")
+
+	if err == nil || strings.Contains(err.Error(), key) {
+		t.Fatalf("err = %v (must be non-nil and without the key)", err)
+	}
+
+	if redactKey(errors.New("x"), "").Error() != "x" {
+		t.Error("empty key must leave the error unchanged")
+	}
+}
+
+func TestCountAINotificationsPaginates(t *testing.T) {
+	pages := map[string]string{
+		"/admin/ai": `<tr><td>1</td>AI đã thêm</tr><tr> <td>2</td>AI nghi ngờ (chưa chặn)</tr><a href="/admin/ai?all=1&amp;page=2">Trang sau</a>`,
+		"2":         `<tr><td>3</td>AI đã thêm</tr>`,
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("all") != "1" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if r.URL.Query().Get("page") == "2" {
+			_, _ = w.Write([]byte(pages["2"]))
+			return
+		}
+
+		_, _ = w.Write([]byte(pages["/admin/ai"]))
+	}))
+	defer srv.Close()
+
+	rows, added, susp, err := countAINotifications(newAdmin(srv.URL))
+	if err != nil || rows != 3 || added != 2 || susp != 1 {
+		t.Fatalf("rows=%d added=%d susp=%d err=%v", rows, added, susp, err)
+	}
+
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+
+	if _, _, _, err := countAINotifications(newAdmin(srv.URL)); err == nil {
+		t.Error("403 must be an error")
+	}
+}
+
+func TestSummaryFormatting(t *testing.T) {
+	if got := kv(map[string]int{"b": 2, "a": 1}); got != "a=1 b=2" {
+		t.Errorf("kv = %q (must be sorted)", got)
+	}
+
+	if kv(nil) != "" || sumMap(nil) != 0 || sumMap(map[string]int{"x": 2, "y": 3}) != 5 {
+		t.Error("kv/sumMap on empty")
+	}
+
+	var buf bytes.Buffer
+
+	printSummary(&buf, Summary{})
+	if buf.Len() != 0 {
+		t.Errorf("summary without statuses must print nothing: %q", buf.String())
+	}
+
+	printSummary(&buf, Summary{Total: 3, Statuses: map[string]int{"created": 2, "invalid": 1}, Verdicts: map[string]int{"scam": 3}})
+	if s := buf.String(); !strings.Contains(s, "total=3 created=2") || !strings.Contains(s, "invalid=1") || !strings.Contains(s, "verdicts: scam=3") {
+		t.Errorf("summary = %q", s)
+	}
+
+	buf.Reset()
+	printKafkaSummary(&buf, kafkaSummary{Requests: 4, Sent: 3, Statuses: map[string]int{"created": 2, "skipped": 1}})
+
+	if s := buf.String(); !strings.Contains(s, "requests_received=4 verdicts_sent=3 results_received=3") {
+		t.Errorf("kafka summary = %q", s)
+	}
+}
+
+func TestVerdictMsg(t *testing.T) {
+	m := verdictMsg(kafkaVerdictMsg{URL: "https://a.test/", Verdict: "scam", Confidence: 0.9})
+	if string(m.Key) != "https://a.test/" {
+		t.Errorf("key = %q (partition key must be the URL)", m.Key)
+	}
+
+	var back map[string]any
+	if err := json.Unmarshal(m.Value, &back); err != nil || back["verdict"] != "scam" || back["confidence"] != 0.9 {
+		t.Errorf("value = %s err %v", m.Value, err)
+	}
+
+	if _, ok := back["reason"]; ok {
+		t.Error("empty optional fields must be omitted")
+	}
+}

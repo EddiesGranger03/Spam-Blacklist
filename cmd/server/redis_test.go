@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -326,5 +328,136 @@ func TestRedisBreakerStates(t *testing.T) {
 
 	if ok, _ := b.allow(); !ok {
 		t.Fatal("redis.Nil must not count as failure")
+	}
+}
+
+func TestRedisTuningFromEnv(t *testing.T) {
+	t.Setenv("REDIS_OP_TIMEOUT", "")
+	t.Setenv("REDIS_BREAKER_FAILURES", "")
+	t.Setenv("REDIS_BREAKER_COOLOFF", "")
+
+	def := redisTuningFromEnv()
+	if def.OpTimeout != defRedisOpTimeout || def.BreakerFails != defRedisBreakerFails || def.BreakerCooloff != defRedisBreakerCooloff {
+		t.Fatalf("defaults = %+v", def)
+	}
+
+	t.Setenv("REDIS_OP_TIMEOUT", "75ms")
+	t.Setenv("REDIS_BREAKER_FAILURES", "9")
+	t.Setenv("REDIS_BREAKER_COOLOFF", "3s")
+
+	if got := redisTuningFromEnv(); got.OpTimeout != 75*time.Millisecond || got.BreakerFails != 9 || got.BreakerCooloff != 3*time.Second {
+		t.Fatalf("custom = %+v", got)
+	}
+
+	// Giá trị sai hoặc không dương -> giữ mặc định.
+	for _, bad := range []string{"abc", "-1s", "0"} {
+		t.Setenv("REDIS_OP_TIMEOUT", bad)
+		t.Setenv("REDIS_BREAKER_FAILURES", bad)
+		t.Setenv("REDIS_BREAKER_COOLOFF", bad)
+
+		if got := redisTuningFromEnv(); got != def {
+			t.Errorf("%q: got %+v, want defaults", bad, got)
+		}
+	}
+}
+
+// Pipeline đi qua cùng breaker như lệnh đơn: mở breaker thì mọi lệnh trong pipeline bị đánh lỗi ErrRedisBreakerOpen
+// mà không chạm mạng; probe sau cooloff thành công thì đóng lại.
+func TestRedisBreakerPipelineHook(t *testing.T) {
+	now := time.Unix(0, 0)
+	b := newRedisBreaker(1, time.Second)
+	b.now = func() time.Time { return now }
+
+	netErr := &net.OpError{Op: "read", Err: errors.New("i/o timeout")}
+	calls := 0
+	nextErr := error(netErr)
+	hook := b.ProcessPipelineHook(func(context.Context, []redis.Cmder) error { calls++; return nextErr })
+
+	cmds := []redis.Cmder{redis.NewStatusCmd(context.Background(), "ping"), redis.NewStatusCmd(context.Background(), "ping")}
+
+	if err := hook(context.Background(), cmds); !errors.Is(err, netErr) || calls != 1 {
+		t.Fatalf("first pipeline: err=%v calls=%d", err, calls)
+	}
+
+	if err := hook(context.Background(), cmds); !errors.Is(err, ErrRedisBreakerOpen) || calls != 1 {
+		t.Fatalf("open breaker: err=%v calls=%d", err, calls)
+	}
+
+	for i, c := range cmds {
+		if !errors.Is(c.Err(), ErrRedisBreakerOpen) {
+			t.Errorf("cmd %d err = %v, want ErrRedisBreakerOpen", i, c.Err())
+		}
+	}
+
+	now = now.Add(time.Second)
+	nextErr = nil
+
+	if err := hook(context.Background(), cmds); err != nil || calls != 2 {
+		t.Fatalf("probe: err=%v calls=%d", err, calls)
+	}
+
+	if err := hook(context.Background(), cmds); err != nil || calls != 3 {
+		t.Fatalf("closed again: err=%v calls=%d", err, calls)
+	}
+
+	// Lệnh nội bộ của probe (ctx có probeCtxKey) đi thẳng, không bị breaker chặn.
+	b2 := newRedisBreaker(1, time.Hour)
+	b2.done(netErr, false)
+
+	inner := b2.ProcessPipelineHook(func(context.Context, []redis.Cmder) error { return nil })
+	if err := inner(context.WithValue(context.Background(), probeCtxKey{}, true), cmds); err != nil {
+		t.Fatalf("probe ctx bypass: %v", err)
+	}
+}
+
+// checkRedisMemory không bao giờ làm hỏng khởi động: Redis không với tới được chỉ ghi cảnh báo.
+func TestCheckRedisMemoryUnreachable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	addr := ln.Addr().String()
+	_ = ln.Close() // cổng đã đóng: dial bị từ chối ngay
+
+	rdb := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
+	defer rdb.Close()
+
+	var buf syncBuffer
+
+	start := time.Now()
+	checkRedisMemory(context.Background(), rdb, slog.New(slog.NewTextHandler(&buf, nil)))
+
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("checkRedisMemory took %v, must be bounded by its 2s timeout", time.Since(start))
+	}
+
+	if !strings.Contains(buf.String(), "cannot read redis maxmemory") {
+		t.Fatalf("missing warning, log: %s", buf.String())
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.b.String()
+}
+
+func TestB2F(t *testing.T) {
+	if b2f(true) != 1 || b2f(false) != 0 {
+		t.Fatal("b2f")
 	}
 }

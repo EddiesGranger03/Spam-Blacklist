@@ -28,3 +28,29 @@ func TestRotatePepperStopsEarlyOnBadConfigurationOrConnection(t *testing.T) {
 		t.Errorf("a missing SESSION_SECRET must be named in the error: %v", err)
 	}
 }
+
+// Các lan can an toàn chạy TRƯỚC khi đọc cấu hình hay nối DB: chạy thật mà thiếu -servers-stopped, thiếu
+// DATA_PEPPER_OLD, pepper cũ trùng mới, cờ lạ.
+func TestRotatePepperGuardsBeforeTouchingData(t *testing.T) {
+	setPepperEnv(t, deadDSN, testPepperOld)
+
+	if err := run(nil); err == nil || !strings.Contains(err.Error(), "-servers-stopped") {
+		t.Errorf("real run without -servers-stopped must refuse: %v", err)
+	}
+
+	if err := run([]string{"-bogus"}); err == nil {
+		t.Error("an unknown flag must be an error")
+	}
+
+	t.Setenv("DATA_PEPPER_OLD", "")
+
+	if err := run([]string{"-servers-stopped"}); err == nil || !strings.Contains(err.Error(), "DATA_PEPPER_OLD is required") {
+		t.Errorf("missing DATA_PEPPER_OLD: %v", err)
+	}
+
+	setPepperEnv(t, deadDSN, testPepperNew)
+
+	if err := run([]string{"-dry-run"}); err == nil || !strings.Contains(err.Error(), "the same") {
+		t.Errorf("same old and new pepper: %v", err)
+	}
+}
