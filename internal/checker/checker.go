@@ -375,13 +375,7 @@ func dropBroadenedWhitelist(entries []model.Entry, keys []normalize.Key) []model
 	return entries
 }
 
-// best chọn entry thắng (xem bestWithExpiry) và chuyển thành Match.
-func best(entries []model.Entry) *Match {
-	m, _ := bestWithExpiry(entries)
-	return m
-}
-
-// bestWithExpiry như best, nhưng trả thêm thời điểm hết hạn của entry được chọn.
+// bestWithExpiry chọn entry thắng, chuyển thành Match và trả kèm thời điểm hết hạn của entry được chọn.
 //
 // Ưu tiên: WHITELIST thắng mọi BLACKLIST (kể cả luật domain/prefix rộng hơn); trong cùng nhóm status thì
 // risk cao nhất, hòa thì id nhỏ nhất.

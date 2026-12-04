@@ -80,24 +80,29 @@ func TestVerifyPasswordMalformedEncodings(t *testing.T) {
 	}
 }
 
-// Tham số argon2 bằng 0 trong hash lưu trữ: argon2.IDKey panic với t=0 hoặc p=0. VerifyPassword nên trả false.
+// Tham số argon2 bằng 0 hoặc vượt trần trong hash lưu trữ: VerifyPassword phải trả false, không panic,
+// không cấp phát RAM theo m tùy ý.
 func TestVerifyPasswordZeroCostParamsDoNotPanic(t *testing.T) {
 	good, _ := HashPassword("Correct-Horse-9")
 	p := strings.Split(good, "$")
 
-	for _, params := range []string{"m=65536,t=0,p=2", "m=65536,t=2,p=0"} {
+	for _, params := range []string{"m=65536,t=0,p=2", "m=65536,t=2,p=0", "m=4294967295,t=2,p=2", "m=65536,t=4294967295,p=2", "m=1,t=2,p=2"} {
 		t.Run(params, func(t *testing.T) {
 			q := append([]string(nil), p...)
 			q[3] = params
 
 			var panicked any
+			var ok bool
 			func() {
 				defer func() { panicked = recover() }()
-				VerifyPassword("Correct-Horse-9", strings.Join(q, "$"))
+				ok = VerifyPassword("Correct-Horse-9", strings.Join(q, "$"))
 			}()
 
 			if panicked != nil {
-				t.Skipf("BUG đã biết (auth.go:57-77): tham số %s làm argon2 panic: %v", params, panicked)
+				t.Fatalf("tham số %s làm VerifyPassword panic: %v", params, panicked)
+			}
+			if ok {
+				t.Fatalf("tham số %s phải bị từ chối", params)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -203,8 +204,22 @@ func (c Config) BatchWorkers() int {
 }
 
 // Load: Đọc cấu hình từ các biến môi trường, gán giá trị mặc định và kiểm tra tính hợp lệ.
+// Biến môi trường sai định dạng (vd DATA_KEY_VERSION=2a) làm Load thất bại, liệt kê mọi biến sai trong một lần,
+// thay vì âm thầm dùng giá trị mặc định.
 func Load() (Config, error) {
-	bloomItems := getenvInt("BLOOM_EXPECTED_ITEMS", 10_000_000)
+	var errs []error
+
+	c, err := load(&errs)
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+
+	return c, err
+}
+
+// load đọc cấu hình; lỗi định dạng biến môi trường được gom vào errs.
+func load(errs *[]error) (Config, error) {
+	bloomItems := getenvInt(errs, "BLOOM_EXPECTED_ITEMS", 10_000_000)
 	if err := checkPositive("BLOOM_EXPECTED_ITEMS", bloomItems, math.MaxInt32); err != nil {
 		return Config{}, err
 	}
@@ -214,69 +229,69 @@ func Load() (Config, error) {
 		HTTPAddr:             getenv("HTTP_ADDR", "127.0.0.1:8080"),
 		DatabaseURL:          getenv("DATABASE_URL", "postgres://vsf:vsf@localhost:5433/vsf?sslmode=disable"),
 		ReadDatabaseURL:      getenv("READ_DATABASE_URL", ""),
-		PGMaxConns:           getenvInt("PG_MAX_CONNS", 32),
+		PGMaxConns:           getenvInt(errs, "PG_MAX_CONNS", 32),
 		RedisAddr:            getenv("REDIS_ADDR", ""),
-		CacheTTL:             getenvDuration("CACHE_TTL", 10*time.Minute),
+		CacheTTL:             getenvDuration(errs, "CACHE_TTL", 10*time.Minute),
 		SessionSecret:        getenv("SESSION_SECRET", ""),
-		CookieSecure:         getenvBool("COOKIE_SECURE", false),
+		CookieSecure:         getenvBool(errs, "COOKIE_SECURE", false),
 		BootstrapEmail:       getenv("BOOTSTRAP_ADMIN_EMAIL", ""),
 		BootstrapPass:        getenv("BOOTSTRAP_ADMIN_PASSWORD", ""),
-		AuthDisabled:         getenvBool("AUTH_DISABLED", false),
+		AuthDisabled:         getenvBool(errs, "AUTH_DISABLED", false),
 		DefaultRegion:        strings.ToUpper(getenv("DEFAULT_REGION", "VN")),
 		BloomExpectedItems:   uint64(bloomItems), // #nosec G115 -- bloomItems đã được kiểm tra 1..MaxInt32 ở trên
-		BloomRebuildInterval: getenvDuration("BLOOM_REBUILD_INTERVAL", 24*time.Hour),
-		PollInterval:         getenvDuration("POLL_INTERVAL", time.Second),
-		SafetyPollInterval:   getenvDuration("SAFETY_POLL_INTERVAL", 30*time.Second),
+		BloomRebuildInterval: getenvDuration(errs, "BLOOM_REBUILD_INTERVAL", 24*time.Hour),
+		PollInterval:         getenvDuration(errs, "POLL_INTERVAL", time.Second),
+		SafetyPollInterval:   getenvDuration(errs, "SAFETY_POLL_INTERVAL", 30*time.Second),
 		SyncChannel:          getenv("SYNC_CHANNEL", "vsf:changes"),
 
-		FilterSnapshotInterval:  getenvDuration("FILTER_SNAPSHOT_INTERVAL", time.Hour),
-		FilterSnapshotPoll:      getenvDuration("FILTER_SNAPSHOT_POLL", 30*time.Second),
-		FilterSnapshotKeep:      getenvInt("FILTER_SNAPSHOT_KEEP", 3),
-		FilterBootstrapTimeout:  getenvDuration("FILTER_BOOTSTRAP_TIMEOUT", 10*time.Minute),
-		FilterScanBatch:         getenvInt("FILTER_SCAN_BATCH", 5000),
-		FilterScanPause:         getenvDuration("FILTER_SCAN_PAUSE", 2*time.Millisecond),
-		FilterRetryBase:         getenvDuration("FILTER_RETRY_BASE", 5*time.Second),
-		FilterRetryMax:          getenvDuration("FILTER_RETRY_MAX", 10*time.Minute),
-		FilterVerifyInterval:    getenvDuration("FILTER_VERIFY_INTERVAL", time.Minute),
-		FilterVerifySample:      getenvInt("FILTER_VERIFY_SAMPLE", 1000),
-		FilterDeltaRebuildRatio: getenvFloat("FILTER_DELTA_REBUILD_RATIO", 0.7),
-		FilterRemovedRebuildMax: int64(getenvInt("FILTER_REMOVED_REBUILD_MAX", 1_000_000)),
-		FilterMinRebuildGap:     getenvDuration("FILTER_MIN_REBUILD_GAP", 5*time.Minute),
-		FilterFPBits:            getenvInt("FILTER_FP_BITS", 8),
+		FilterSnapshotInterval:  getenvDuration(errs, "FILTER_SNAPSHOT_INTERVAL", time.Hour),
+		FilterSnapshotPoll:      getenvDuration(errs, "FILTER_SNAPSHOT_POLL", 30*time.Second),
+		FilterSnapshotKeep:      getenvInt(errs, "FILTER_SNAPSHOT_KEEP", 3),
+		FilterBootstrapTimeout:  getenvDuration(errs, "FILTER_BOOTSTRAP_TIMEOUT", 10*time.Minute),
+		FilterScanBatch:         getenvInt(errs, "FILTER_SCAN_BATCH", 5000),
+		FilterScanPause:         getenvDuration(errs, "FILTER_SCAN_PAUSE", 2*time.Millisecond),
+		FilterRetryBase:         getenvDuration(errs, "FILTER_RETRY_BASE", 5*time.Second),
+		FilterRetryMax:          getenvDuration(errs, "FILTER_RETRY_MAX", 10*time.Minute),
+		FilterVerifyInterval:    getenvDuration(errs, "FILTER_VERIFY_INTERVAL", time.Minute),
+		FilterVerifySample:      getenvInt(errs, "FILTER_VERIFY_SAMPLE", 1000),
+		FilterDeltaRebuildRatio: getenvFloat(errs, "FILTER_DELTA_REBUILD_RATIO", 0.7),
+		FilterRemovedRebuildMax: int64(getenvInt(errs, "FILTER_REMOVED_REBUILD_MAX", 1_000_000)),
+		FilterMinRebuildGap:     getenvDuration(errs, "FILTER_MIN_REBUILD_GAP", 5*time.Minute),
+		FilterFPBits:            getenvInt(errs, "FILTER_FP_BITS", 8),
 
-		RateLimitRPS: getenvInt("RATE_LIMIT_RPS", 100),
+		RateLimitRPS: getenvInt(errs, "RATE_LIMIT_RPS", 100),
 
-		SearchIndexMaxRows: getenvInt("SEARCH_INDEX_MAX_ROWS", 10_000_000),
+		SearchIndexMaxRows: getenvInt(errs, "SEARCH_INDEX_MAX_ROWS", 10_000_000),
 
 		LookalikeProtectedFile: getenv("LOOKALIKE_PROTECTED_FILE", ""),
 
-		URLRiskEnabled:      getenvBool("URL_RISK_ENABLED", false),
-		URLReviewSampleRate: getenvFloat("URL_REVIEW_SAMPLE_RATE", 0.001),
-		URLReviewTTL:        getenvDuration("URL_REVIEW_TTL", 72*time.Hour),
-		URLReviewMaxPending: getenvInt("URL_REVIEW_MAX_PENDING", 100_000),
-		URLReviewLease:      getenvDuration("URL_REVIEW_LEASE", 15*time.Minute),
+		URLRiskEnabled:      getenvBool(errs, "URL_RISK_ENABLED", false),
+		URLReviewSampleRate: getenvFloat(errs, "URL_REVIEW_SAMPLE_RATE", 0.001),
+		URLReviewTTL:        getenvDuration(errs, "URL_REVIEW_TTL", 72*time.Hour),
+		URLReviewMaxPending: getenvInt(errs, "URL_REVIEW_MAX_PENDING", 100_000),
+		URLReviewLease:      getenvDuration(errs, "URL_REVIEW_LEASE", 15*time.Minute),
 
-		AIMaxBatch:     getenvInt("AI_MAX_BATCH", defaultAIMaxBatch),
-		AIMaxBodyBytes: getenvInt("AI_MAX_BODY_BYTES", defaultAIMaxBodyBytes),
-		AIWriteWorkers: getenvInt("AI_WRITE_WORKERS", defaultAIWriteWorkers),
-		AIPGMaxConns:   getenvInt("AI_PG_MAX_CONNS", defaultAIPGMaxConns),
+		AIMaxBatch:     getenvInt(errs, "AI_MAX_BATCH", defaultAIMaxBatch),
+		AIMaxBodyBytes: getenvInt(errs, "AI_MAX_BODY_BYTES", defaultAIMaxBodyBytes),
+		AIWriteWorkers: getenvInt(errs, "AI_WRITE_WORKERS", defaultAIWriteWorkers),
+		AIPGMaxConns:   getenvInt(errs, "AI_PG_MAX_CONNS", defaultAIPGMaxConns),
 
-		CheckBatchWorkers: getenvInt("CHECK_BATCH_WORKERS", 0),
+		CheckBatchWorkers: getenvInt(errs, "CHECK_BATCH_WORKERS", 0),
 
-		KafkaCreateTopics:       getenvBool("KAFKA_CREATE_TOPICS", true),
+		KafkaCreateTopics:       getenvBool(errs, "KAFKA_CREATE_TOPICS", true),
 		KafkaSASLMechanism:      strings.ToUpper(getenv("KAFKA_SASL_MECHANISM", "")),
 		KafkaUsername:           getenv("KAFKA_USERNAME", ""),
 		KafkaPassword:           getenv("KAFKA_PASSWORD", ""),
-		KafkaTLS:                getenvBool("KAFKA_TLS", false),
+		KafkaTLS:                getenvBool(errs, "KAFKA_TLS", false),
 		KafkaTLSCAFile:          getenv("KAFKA_TLS_CA_FILE", ""),
 		KafkaTLSServerName:      getenv("KAFKA_TLS_SERVER_NAME", ""),
-		RequestLogEnabled:       getenvBool("REQUEST_LOG_ENABLED", false),
-		RequestLogRetentionDays: getenvInt("REQUEST_LOG_RETENTION_DAYS", 7),
-		RequestLogPGMaxConns:    getenvInt("REQUEST_LOG_PG_MAX_CONNS", 2),
-		RequestLogBuffer:        getenvInt("REQUEST_LOG_BUFFER", 65536),
-		RequestLogSpoolMaxMB:    getenvInt("REQUEST_LOG_SPOOL_MAX_MB", 1024),
+		RequestLogEnabled:       getenvBool(errs, "REQUEST_LOG_ENABLED", false),
+		RequestLogRetentionDays: getenvInt(errs, "REQUEST_LOG_RETENTION_DAYS", 7),
+		RequestLogPGMaxConns:    getenvInt(errs, "REQUEST_LOG_PG_MAX_CONNS", 2),
+		RequestLogBuffer:        getenvInt(errs, "REQUEST_LOG_BUFFER", 65536),
+		RequestLogSpoolMaxMB:    getenvInt(errs, "REQUEST_LOG_SPOOL_MAX_MB", 1024),
 		AITransport:             strings.ToLower(getenv("AI_TRANSPORT", AITransportHTTP)),
-		AIKafkaAPIKeyID:         int64(getenvInt("AI_KAFKA_API_KEY_ID", 0)),
+		AIKafkaAPIKeyID:         int64(getenvInt(errs, "AI_KAFKA_API_KEY_ID", 0)),
 	}
 
 	// Mỗi tiến trình (theo địa chỉ nghe) một thư mục: nhiều server trên một máy không ghi lẫn nhau, và server khởi động lại
@@ -298,7 +313,7 @@ func Load() (Config, error) {
 	}
 
 	c.TrustedProxies = proxies
-	c.NoProxy = getenvBool("TRUSTED_PROXIES_NONE", false)
+	c.NoProxy = getenvBool(errs, "TRUSTED_PROXIES_NONE", false)
 	if err := checkPositive("PG_MAX_CONNS", c.PGMaxConns, 1000); err != nil {
 		return c, err
 	}
@@ -335,15 +350,15 @@ func Load() (Config, error) {
 		return c, fmt.Errorf("FILTER_FP_BITS phải là 8 hoặc 16, nhận %d", c.FilterFPBits)
 	}
 	c.AuditKey = getenv("AUDIT_HMAC_KEY", "")
-	c.AuditChainShards = getenvInt("AUDIT_CHAIN_SHARDS", 1)
+	c.AuditChainShards = getenvInt(errs, "AUDIT_CHAIN_SHARDS", 1)
 	if err := checkPositive("AUDIT_CHAIN_SHARDS", c.AuditChainShards, 64); err != nil { // 64 = store.MaxAuditShards
 		return c, err
 	}
 	c.DataKey = getenv("DATA_KEY", "")
 	c.DataPepper = getenv("DATA_PEPPER", "")
-	c.DataKeyVersion = getenvInt("DATA_KEY_VERSION", 1)
-	c.InspectorShowSource = getenvBool("INSPECTOR_SHOW_SOURCE", c.AppEnv == "development")
-	c.InspectorAPI = getenvBool("INSPECTOR_API", c.AppEnv == "development")
+	c.DataKeyVersion = getenvInt(errs, "DATA_KEY_VERSION", 1)
+	c.InspectorShowSource = getenvBool(errs, "INSPECTOR_SHOW_SOURCE", c.AppEnv == "development")
+	c.InspectorAPI = getenvBool(errs, "INSPECTOR_API", c.AppEnv == "development")
 
 	retired, err := retiredDataKeys(os.Environ())
 	if err != nil {
@@ -546,48 +561,68 @@ func getenv(key, def string) string {
 	return def
 }
 
-// getenvInt: Lấy giá trị biến môi trường kiểu số nguyên, trả về giá trị mặc định nếu không hợp lệ.
-func getenvInt(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			return n
-		}
+// getenvInt: Lấy giá trị biến môi trường kiểu số nguyên; giá trị sai định dạng được ghi vào errs (Load sẽ từ chối khởi động).
+func getenvInt(errs *[]error, key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
 	}
 
-	return def
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s=%q không hợp lệ (cần kiểu int): %w", key, v, err))
+		return def
+	}
+
+	return n
 }
 
-// getenvFloat: Lấy giá trị biến môi trường kiểu số thực, trả về giá trị mặc định nếu không hợp lệ.
-func getenvFloat(key string, def float64) float64 {
-	if v := os.Getenv(key); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f
-		}
+// getenvFloat: Lấy giá trị biến môi trường kiểu số thực; giá trị sai định dạng được ghi vào errs (Load sẽ từ chối khởi động).
+func getenvFloat(errs *[]error, key string, def float64) float64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
 	}
 
-	return def
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s=%q không hợp lệ (cần kiểu float64): %w", key, v, err))
+		return def
+	}
+
+	return f
 }
 
-// getenvBool: Lấy giá trị biến môi trường kiểu boolean, trả về giá trị mặc định nếu không hợp lệ.
-func getenvBool(key string, def bool) bool {
-	if v := os.Getenv(key); v != "" {
-		if b, err := strconv.ParseBool(v); err == nil {
-			return b
-		}
+// getenvBool: Lấy giá trị biến môi trường kiểu boolean; giá trị sai định dạng được ghi vào errs (Load sẽ từ chối khởi động).
+func getenvBool(errs *[]error, key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
 	}
 
-	return def
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s=%q không hợp lệ (cần kiểu bool): %w", key, v, err))
+		return def
+	}
+
+	return b
 }
 
-// getenvDuration: Lấy giá trị biến môi trường kiểu thời lượng (time.Duration), trả về giá trị mặc định nếu không hợp lệ.
-func getenvDuration(key string, def time.Duration) time.Duration {
-	if v := os.Getenv(key); v != "" {
-		if d, err := time.ParseDuration(v); err == nil {
-			return d
-		}
+// getenvDuration: Lấy giá trị biến môi trường kiểu thời lượng (time.Duration); giá trị sai định dạng được ghi vào errs (Load sẽ từ chối khởi động).
+func getenvDuration(errs *[]error, key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
 	}
 
-	return def
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		*errs = append(*errs, fmt.Errorf("%s=%q không hợp lệ (cần kiểu time.Duration): %w", key, v, err))
+		return def
+	}
+
+	return d
 }
 
 // Warnings: các cảnh báo cấu hình không chặn khởi động nhưng nên được người vận hành biết.

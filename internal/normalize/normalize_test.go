@@ -378,4 +378,10 @@ func TestSetHasher(t *testing.T) {
 	if k.Hash == plain.Hash {
 		t.Fatal("hash should differ from xxhash")
 	}
+
+	// SetHasher(nil) phải trả về xxhash mặc định, không lưu func nil làm MakeKey panic.
+	SetHasher(nil)
+	if back := MakeKey(TypeURL, MatchExact, "a.com/x"); back.Hash != plain.Hash || back.Blind != nil {
+		t.Fatalf("SetHasher(nil) must restore xxhash: %+v", back)
+	}
 }

@@ -365,7 +365,7 @@ func TestBestPriority(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			m := best(tt.entries)
+			m, _ := bestWithExpiry(tt.entries)
 			if tt.wantID == 0 {
 				if m != nil {
 					t.Fatalf("want nil, got %+v", m)

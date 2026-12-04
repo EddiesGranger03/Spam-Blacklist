@@ -48,8 +48,16 @@ type Hasher func(typ, matchType, value string) (hash int64, blind []byte)
 
 var hasher atomic.Pointer[Hasher]
 
-// SetHasher cài hàm băm có khóa dùng cho mọi Key tạo sau đó (khi bật mã hóa lưu trữ).
-func SetHasher(h Hasher) { hasher.Store(&h) }
+// SetHasher cài hàm băm có khóa dùng cho mọi Key tạo sau đó (khi bật mã hóa lưu trữ). SetHasher(nil) trả về xxhash
+// mặc định (thay vì lưu một func nil làm MakeKey panic).
+func SetHasher(h Hasher) {
+	if h == nil {
+		hasher.Store(nil)
+		return
+	}
+
+	hasher.Store(&h)
+}
 
 // MakeKey tạo Key tra cứu cho loại, kiểu khớp và giá trị, kèm hash và chỉ mục blind.
 func MakeKey(t Type, m MatchType, value string) Key {

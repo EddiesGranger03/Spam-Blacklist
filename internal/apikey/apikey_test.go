@@ -497,7 +497,7 @@ func TestStoreErrorIsNotCached(t *testing.T) {
 	}
 }
 
-// FlushLastUsed gửi đúng các id đã dùng, rồi xóa bộ đệm. Khi store lỗi, id bị mất (ghi nhận hành vi hiện tại).
+// FlushLastUsed gửi đúng các id đã dùng, rồi xóa bộ đệm. Khi store lỗi, id được giữ lại để lần flush sau ghi lại.
 func TestFlushLastUsed(t *testing.T) {
 	es := &errStore{fakeStore: fakeStore{keys: map[string]model.APIKey{}}}
 	s := NewService(es, nil, 10)
@@ -530,10 +530,18 @@ func TestFlushLastUsed(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	lost := len(s.used) == 0
+	kept := len(s.used)
 	s.mu.Unlock()
-	if lost {
-		t.Log("GHI NHẬN (apikey.go:590-601): FlushLastUsed lỗi thì id đã xóa khỏi bộ đệm, last_used của lần đó bị mất")
+	if kept != 1 {
+		t.Fatalf("store lỗi thì id phải được giữ lại trong bộ đệm, còn %d id", kept)
+	}
+
+	es.touchErr = nil
+	if err := s.FlushLastUsed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if last := es.touched[len(es.touched)-1]; len(last) != 1 {
+		t.Fatalf("lần flush sau khi DB hồi phục phải ghi lại id bị lỗi, nhận %v", last)
 	}
 }
 
@@ -551,10 +559,11 @@ func TestAllowNonPositiveUnitsDoNotRefill(t *testing.T) {
 		t.Fatalf("units=0 phải cho qua, nhận %v", err)
 	}
 
-	_ = s.Allow(ctx, k, -5)
+	if err := s.Allow(ctx, k, -5); err != nil {
+		t.Fatalf("units âm không xử lý gì nên phải cho qua, nhận %v", err)
+	}
 	if err := s.Allow(ctx, k, 1); err == nil {
-		t.Skip("BUG tiềm ẩn (apikey.go:309-320, allowLocal): units âm làm rate.Limiter cộng thêm token; " +
-			"hiện caller luôn truyền >=1 nên chưa khai thác được")
+		t.Fatal("units âm không được nạp thêm token: lần Allow(1) tiếp theo phải bị chặn")
 	}
 }
 

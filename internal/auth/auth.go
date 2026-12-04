@@ -23,6 +23,9 @@ const (
 	argonThreads = 2
 	argonKeyLen  = 32
 	saltLen      = 16
+
+	maxArgonMemory = 4 * argonMemory // KiB; trần cho hash đọc từ DB
+	maxArgonTime   = 4 * argonTime
 )
 
 const MinPasswordLen = 10
@@ -54,6 +57,12 @@ func VerifyPassword(password, encoded string) bool {
 	var m, t uint32
 	var p uint8
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil {
+		return false
+	}
+
+	// argon2.IDKey panic khi t=0 hoặc p=0; m/t quá lớn cho phép một hash lưu trữ hỏng ép server cấp phát RAM/CPU tùy ý.
+	// Trần = 4x tham số đang dùng để băm, nên mọi hash do HashPassword tạo ra vẫn hợp lệ.
+	if t == 0 || p == 0 || m < 8*uint32(p) || m > maxArgonMemory || t > maxArgonTime {
 		return false
 	}
 

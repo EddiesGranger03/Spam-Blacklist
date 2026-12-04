@@ -152,25 +152,43 @@ func TestLoadAuthDisabledRequiresLoopback(t *testing.T) {
 	}
 }
 
-// Giá trị không parse được bị âm thầm thay bằng mặc định (ghi nhận hành vi). Với DATA_KEY_VERSION hành vi này nguy hiểm:
-// gõ nhầm "2a" khiến dữ liệu mới bị gắn version 1.
-func TestLoadUnparsableValuesFallBackSilently(t *testing.T) {
+// Giá trị sai định dạng phải làm Load thất bại (fail-fast) và liệt kê MỌI biến sai trong một lần. Trước đây chúng bị
+// âm thầm thay bằng mặc định: gõ nhầm DATA_KEY_VERSION=2a khiến dữ liệu mới bị gắn version 1.
+func TestLoadRejectsUnparsableValues(t *testing.T) {
 	setRequiredEnv(t)
-	t.Setenv("DATA_KEY_VERSION", "2a")
-	t.Setenv("PG_MAX_CONNS", "abc")
-	t.Setenv("COOKIE_SECURE", "yes")
-	t.Setenv("CACHE_TTL", "10")
-	t.Setenv("URL_REVIEW_SAMPLE_RATE", "x")
-
-	c, err := Load()
-	if err != nil {
-		t.Logf("Load từ chối giá trị hỏng: %v", err)
-		return
+	bad := map[string]string{
+		"DATA_KEY_VERSION":       "2a",
+		"PG_MAX_CONNS":           "abc",
+		"COOKIE_SECURE":          "yes",
+		"CACHE_TTL":              "10",
+		"URL_REVIEW_SAMPLE_RATE": "x",
+	}
+	for k, v := range bad {
+		t.Setenv(k, v)
 	}
 
-	if c.DataKeyVersion == 1 && c.PGMaxConns == 32 && !c.CookieSecure {
-		t.Log("GHI NHẬN (config.go:551-591): getenvInt/Bool/Float/Duration bỏ qua giá trị sai và dùng mặc định, " +
-			"không báo lỗi khởi động (DATA_KEY_VERSION=2a -> 1, COOKIE_SECURE=yes -> false)")
+	_, err := Load()
+	if err == nil {
+		t.Fatal("Load phải từ chối biến môi trường sai định dạng")
+	}
+
+	for k := range bad {
+		if !strings.Contains(err.Error(), k+"=") {
+			t.Errorf("lỗi phải nêu %s, nhận: %v", k, err)
+		}
+	}
+}
+
+// Từng biến sai đơn lẻ cũng bị từ chối (mỗi kiểu helper một case).
+func TestLoadRejectsSingleUnparsableValue(t *testing.T) {
+	for k, v := range map[string]string{"DATA_KEY_VERSION": "2a", "COOKIE_SECURE": "yes", "CACHE_TTL": "10", "URL_REVIEW_SAMPLE_RATE": "x"} {
+		t.Run(k, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv(k, v)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), k) {
+				t.Fatalf("%s=%q phải bị từ chối, nhận err=%v", k, v, err)
+			}
+		})
 	}
 }
 

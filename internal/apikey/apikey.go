@@ -296,6 +296,11 @@ func (s *Service) allowLookup(ctx context.Context, ip string) bool {
 // max_batch của key (tối đa checker.MaxBatch): burst khi đó là max(rps_limit, max_batch), còn thông
 // lượng duy trì vẫn đúng rps_limit. Xem M1 trong docs/ATTACK_PUBLIC_API.md.
 func (s *Service) Allow(ctx context.Context, k *model.APIKey, units int) error {
+	// Không có mục nào để xử lý thì không tiêu token. units âm KHÔNG được đi tiếp: rate.Limiter coi đó là trả lại token.
+	if units <= 0 {
+		return nil
+	}
+
 	rps := k.RPSLimit
 	if rps <= 0 {
 		rps = s.defaultRPS
@@ -597,7 +602,19 @@ func (s *Service) FlushLastUsed(ctx context.Context) error {
 
 	s.used = map[int64]struct{}{}
 	s.mu.Unlock()
-	return s.store.TouchAPIKeys(ctx, ids)
+
+	if err := s.store.TouchAPIKeys(ctx, ids); err != nil {
+		// Ghi DB lỗi: trả các id về bộ đệm để lần flush sau ghi lại, không làm mất last_used.
+		s.mu.Lock()
+		for _, id := range ids {
+			s.used[id] = struct{}{}
+		}
+		s.mu.Unlock()
+
+		return err
+	}
+
+	return nil
 }
 
 // Invalidate xóa key khỏi cache theo tiền tố để thu hồi hoặc đổi có hiệu lực ngay.
